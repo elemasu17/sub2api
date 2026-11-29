@@ -67,7 +67,7 @@
       </button>
     </div>
     <p
-      v-if="emailVerifyEnabled && sendCodeError"
+      v-if="sendCodeError"
       role="alert"
       class="text-sm text-red-600 dark:text-red-400"
     >
