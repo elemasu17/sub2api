@@ -1,0 +1,133 @@
+package admin
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+)
+
+type usageObservation struct {
+	ObservationID string     `json:"observation_id"`
+	AccountID     int64      `json:"remote_account_id"`
+	Source        string     `json:"source"`
+	ObservedAt    time.Time  `json:"observed_at"`
+	Status        string     `json:"token_status"`
+	Reason        string     `json:"reason_code"`
+	WeeklyUsed    *float64   `json:"weekly_used_percent"`
+	WeeklyReset   *int64     `json:"weekly_reset_at"`
+	Plan          *string    `json:"plan_type"`
+	LastSampleAt  *time.Time `json:"last_sample_at,omitempty"`
+}
+
+func oauthGeneration(a *service.Account) string {
+	if a == nil || !a.IsOpenAIOAuth() || a.IsShadow() || a.IsOpenAIAgentIdentity() || a.IsOpenAIPersonalAccessToken() || a.GetChatGPTAccountID() == "" || a.GetOpenAIAccessToken() == "" {
+		return ""
+	}
+	raw, _ := json.Marshal([]any{a.ID, a.GetChatGPTAccountID(), a.GetOpenAIRefreshToken(), a.GetOpenAIAccessToken()})
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func (h *OpenAIOAuthHandler) observationAccount(c *gin.Context, id int64) (*service.Account, bool) {
+	if adminaccess.RestrictedFromContext(c.Request.Context()) != nil {
+		return scopedAuthorizedAccount(c, h.adminService, id, "openai.quota.read", true)
+	}
+	if h.adminService == nil {
+		response.Error(c, 503, "Account lookup unavailable")
+		return nil, false
+	}
+	a, err := h.adminService.GetAccount(c.Request.Context(), id)
+	if err != nil || a == nil || a.ID != id {
+		response.Error(c, 404, "Account unavailable")
+		return nil, false
+	}
+	return a, true
+}
+
+func workspaceBinding(nonce string, id int64, workspace string) string {
+	sum := sha256.Sum256([]byte(nonce + "\n" + strconv.FormatInt(id, 10) + "\n" + workspace))
+	return hex.EncodeToString(sum[:])
+}
+
+type windowQuotaReader interface {
+	QueryUsageWindow(context.Context, *service.Account) (*service.OpenAIQuotaUsage, error)
+}
+
+func (h *OpenAIOAuthHandler) CodexUsageObservation(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	nonce := c.GetHeader("X-Codex-Observation-Id")
+	if u, e := uuid.Parse(nonce); err != nil || id <= 0 || e != nil || u.Version() != 4 || nonce != u.String() {
+		response.BadRequest(c, "Invalid observation request")
+		return
+	}
+	before, ok := h.observationAccount(c, id)
+	if !ok {
+		return
+	}
+	result := usageObservation{ObservationID: nonce, AccountID: id, Source: "wham_usage", ObservedAt: time.Now().UTC(), Status: "unknown", Reason: "workspace_unconfirmed"}
+	generation := oauthGeneration(before)
+	if generation == "" || c.GetHeader("X-Codex-Workspace-Binding") != workspaceBinding(nonce, id, before.GetChatGPTAccountID()) {
+		response.Success(c, result)
+		return
+	}
+	if history, ok := h.quotaService.(interface {
+		LastQuotaSample(*service.Account) *time.Time
+	}); ok && generation != "" {
+		result.LastSampleAt = history.LastQuotaSample(before)
+	}
+	reader, ok := h.quotaService.(windowQuotaReader)
+	if !ok {
+		response.Error(c, 503, "Quota read unavailable")
+		return
+	}
+	u, readErr := reader.QueryUsageWindow(c.Request.Context(), before)
+	after, ok := h.observationAccount(c, id)
+	if !ok {
+		return
+	}
+	result.ObservedAt = time.Now().UTC()
+	if oauthGeneration(after) != generation {
+		result.Reason = "credential_changed"
+	} else if readErr != nil {
+		result.Reason = "quota_unavailable"
+		if infraerrors.Code(readErr) == http.StatusUnauthorized && infraerrors.Reason(readErr) == "OPENAI_QUOTA_UPSTREAM_ERROR" {
+			result.Status, result.Reason = "invalid", "upstream_unauthorized"
+		}
+	} else if u != nil && u.AccountID != "" && u.AccountID == before.GetChatGPTAccountID() {
+		result.Status, result.Reason = "valid", "upstream_accepted"
+		if h.scopedOpenAIHasPermission(c, id, "accounts.identity.read", false) {
+			switch plan := strings.ToLower(strings.TrimSpace(u.PlanType)); plan {
+			case "free", "plus", "team", "pro", "business", "enterprise":
+				result.Plan = &plan
+			}
+		}
+		if u.RateLimit != nil {
+			for _, w := range []*service.OpenAIRateLimitWindow{u.RateLimit.PrimaryWindow, u.RateLimit.SecondaryWindow} {
+				if w == nil || w.LimitWindowSeconds != 604800 {
+					continue
+				}
+				if w.UsedPercent != nil && *w.UsedPercent >= 0 && *w.UsedPercent <= 100 {
+					result.WeeklyUsed = w.UsedPercent
+				}
+				if w.ResetAt > 0 {
+					result.WeeklyReset = &w.ResetAt
+				}
+				break
+			}
+		}
+	}
+	response.Success(c, result)
+}

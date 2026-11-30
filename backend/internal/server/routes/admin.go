@@ -409,6 +409,7 @@ func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAu
 		accounts.POST("/:id/clear-error", h.Admin.Account.ClearError)
 		accounts.POST("/:id/revert-proxy-fallback", h.Admin.Account.RevertProxyFallback)
 		accounts.GET("/:id/usage", h.Admin.Account.GetUsage)
+		accounts.GET("/:id/codex-usage-observation", h.Admin.OpenAIOAuth.CodexUsageObservation)
 		accounts.GET("/:id/today-stats", h.Admin.Account.GetTodayStats)
 		accounts.GET("/:id/lifetime-usage", h.Admin.Account.GetLifetimeUsage)
 		accounts.POST("/usage/batch", h.Admin.Account.GetBatchUsage)

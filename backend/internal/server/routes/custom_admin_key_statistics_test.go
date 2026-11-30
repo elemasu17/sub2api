@@ -4,6 +4,8 @@ package routes
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -122,6 +124,7 @@ func TestScopedAdminRegisteredStatisticsAndOpenAIRoutes(t *testing.T) {
 		{"accounts.usage.read", "GET", "/accounts/1/lifetime-usage", "", 200},
 		{"accounts.usage.read", "POST", "/accounts/usage/batch", `{"account_ids":[1,1]}`, 200},
 		{"openai.quota.read", "GET", "/openai/accounts/1/quota", "", 200},
+		{"openai.quota.read", "GET", "/accounts/1/codex-usage-observation", "", 200},
 		{"openai.quota.read", "POST", "/openai/accounts/1/quota/refresh", "", 200},
 		{"openai.quota.reset", "POST", "/openai/accounts/1/reset-quota", "", 200},
 		{"openai.referrals.read", "POST", "/openai/accounts/1/referrals/refresh", "", 200},
@@ -183,6 +186,9 @@ func TestScopedAdminRegisteredStatisticsAndOpenAIRoutes(t *testing.T) {
 				RegisterAdminRoutes(router.Group("/api/v1"), &handler.Handlers{Admin: &handler.AdminHandlers{Account: accounts, OpenAIOAuth: openai, Group: groups}}, auth, middleware.AuditLogMiddleware(func(c *gin.Context) { c.Next() }), middleware.StepUpAuthMiddleware(func(c *gin.Context) { c.Next() }), nil, nil)
 				request := httptest.NewRequest(tc.method, "/api/v1/admin"+tc.path, strings.NewReader(tc.body))
 				request.Header.Set("x-api-key", key)
+				request.Header.Set("X-Codex-Observation-Id", "965ae17a-1466-463e-81ce-d18627cf9235")
+				binding := sha256.Sum256([]byte("965ae17a-1466-463e-81ce-d18627cf9235\n1\nPRIVATE_ACCOUNT"))
+				request.Header.Set("X-Codex-Workspace-Binding", fmt.Sprintf("%x", binding))
 				request.Header.Set("Content-Type", "application/json")
 				recorder := httptest.NewRecorder()
 				router.ServeHTTP(recorder, request)
@@ -192,6 +198,12 @@ func TestScopedAdminRegisteredStatisticsAndOpenAIRoutes(t *testing.T) {
 				}
 				require.Equal(t, want, recorder.Code, recorder.Body.String())
 				require.NotContains(t, recorder.Body.String(), "PRIVATE_")
+				if allowed && strings.HasSuffix(tc.path, "/codex-usage-observation") {
+					require.EqualValues(t, 1, calls.Load())
+					require.Contains(t, recorder.Body.String(), `"token_status":"valid"`)
+					require.Contains(t, recorder.Body.String(), `"plan_type":null`)
+					require.Contains(t, recorder.Body.String(), `"weekly_used_percent":null`)
+				}
 				if !allowed {
 					require.Zero(t, calls.Load())
 					require.Zero(t, logs.reads.Load())

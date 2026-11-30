@@ -88,8 +88,16 @@ func (h *AccountHandler) ScopedAdminKeyAccounts(c *gin.Context) {
 	if !strings.HasPrefix(path, "/api/v1/admin/accounts") {
 		return
 	}
-	c.Abort()
 	base := "/api/v1/admin/accounts"
+	// The observation handler performs its own pre/post account authorization.
+	if path == base+"/:id/codex-usage-observation" && c.Request.Method == "GET" {
+		if !adminaccess.RouteAllowed(principal.Policy, c.Request.Method, path) {
+			c.Abort()
+			response.Error(c, 403, "上游额度读取未授权")
+		}
+		return
+	}
+	c.Abort()
 	if path == base+"/import/codex-session/capabilities" && c.Request.Method == "GET" {
 		h.CodexSessionImportCapabilities(c)
 		return
