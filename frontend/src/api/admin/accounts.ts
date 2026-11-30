@@ -888,7 +888,7 @@ export async function setPrivacy(id: number): Promise<Account> {
  * OpenAI / Codex rate-limit reset feature: query and reset upstream usage.
  */
 export interface OpenAIRateLimitWindow {
-  used_percent: number
+  used_percent: number | null
   limit_window_seconds: number
   reset_after_seconds: number
   reset_at: number

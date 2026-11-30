@@ -43,10 +43,10 @@ const (
 // /wham/usage. The upstream returns an explicit `null` window when the slot
 // is unused, so consumers should treat a nil pointer as "no data".
 type OpenAIRateLimitWindow struct {
-	UsedPercent        float64 `json:"used_percent"`
-	LimitWindowSeconds int64   `json:"limit_window_seconds"`
-	ResetAfterSeconds  int64   `json:"reset_after_seconds"`
-	ResetAt            int64   `json:"reset_at"`
+	UsedPercent        *float64 `json:"used_percent"`
+	LimitWindowSeconds int64    `json:"limit_window_seconds"`
+	ResetAfterSeconds  int64    `json:"reset_after_seconds"`
+	ResetAt            int64    `json:"reset_at"`
 }
 
 // OpenAIRateLimit is a rate-limit envelope (primary + optional secondary window).
@@ -699,17 +699,15 @@ func buildCodexSparkWindowExtraUpdates(usage *OpenAIQuotaUsage, now time.Time) m
 	// Reuse OpenAICodexUsageSnapshot / Normalize to map primary/secondary windows
 	// to canonical 5h/7d buckets (same logic as probeOpenAICodexSnapshot).
 	snap := &OpenAICodexUsageSnapshot{}
-	if w := spark.PrimaryWindow; w != nil {
-		p := w.UsedPercent
-		snap.PrimaryUsedPercent = &p
+	if w := spark.PrimaryWindow; w != nil && w.UsedPercent != nil {
+		snap.PrimaryUsedPercent = w.UsedPercent
 		ra := int(w.ResetAfterSeconds)
 		snap.PrimaryResetAfterSeconds = &ra
 		wm := int(w.LimitWindowSeconds / 60)
 		snap.PrimaryWindowMinutes = &wm
 	}
-	if w := spark.SecondaryWindow; w != nil {
-		p := w.UsedPercent
-		snap.SecondaryUsedPercent = &p
+	if w := spark.SecondaryWindow; w != nil && w.UsedPercent != nil {
+		snap.SecondaryUsedPercent = w.UsedPercent
 		ra := int(w.ResetAfterSeconds)
 		snap.SecondaryResetAfterSeconds = &ra
 		wm := int(w.LimitWindowSeconds / 60)

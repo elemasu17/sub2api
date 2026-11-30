@@ -573,24 +573,26 @@ func buildOpenAIAutoResetUsageUpdates(usage *OpenAIQuotaUsage, now time.Time) ma
 	rateLimit := usage.RateLimit
 	snapshot := &OpenAICodexUsageSnapshot{UpdatedAt: now.UTC().Format(time.RFC3339)}
 	applyWindow := func(window *OpenAIRateLimitWindow, primary bool) {
-		if window == nil {
+		if window == nil || window.UsedPercent == nil {
 			return
 		}
-		used := window.UsedPercent
 		resetAfter := int(window.ResetAfterSeconds)
 		windowMinutes := int(window.LimitWindowSeconds / 60)
 		if primary {
-			snapshot.PrimaryUsedPercent = &used
+			snapshot.PrimaryUsedPercent = window.UsedPercent
 			snapshot.PrimaryResetAfterSeconds = &resetAfter
 			snapshot.PrimaryWindowMinutes = &windowMinutes
 		} else {
-			snapshot.SecondaryUsedPercent = &used
+			snapshot.SecondaryUsedPercent = window.UsedPercent
 			snapshot.SecondaryResetAfterSeconds = &resetAfter
 			snapshot.SecondaryWindowMinutes = &windowMinutes
 		}
 	}
 	applyWindow(rateLimit.PrimaryWindow, true)
 	applyWindow(rateLimit.SecondaryWindow, false)
+	if snapshot.PrimaryUsedPercent == nil && snapshot.SecondaryUsedPercent == nil {
+		return nil
+	}
 	return buildCodexUsageExtraUpdates(snapshot, now)
 }
 

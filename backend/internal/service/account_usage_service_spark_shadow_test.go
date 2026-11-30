@@ -99,13 +99,13 @@ func TestGetOpenAIUsage_SparkShadow_WritesExtraAndReturnsNonEmptyWindows(t *test
 					RateLimit: &OpenAIRateLimit{
 						// Primary window → 5h (18000 s = 300 min)
 						PrimaryWindow: &OpenAIRateLimitWindow{
-							UsedPercent:        42.5,
+							UsedPercent:        new(float64(42.5)),
 							ResetAfterSeconds:  3600,
 							LimitWindowSeconds: 18000,
 						},
 						// Secondary window → 7d (604800 s = 10080 min)
 						SecondaryWindow: &OpenAIRateLimitWindow{
-							UsedPercent:        10.0,
+							UsedPercent:        new(float64(10.0)),
 							ResetAfterSeconds:  86400,
 							LimitWindowSeconds: 604800,
 						},

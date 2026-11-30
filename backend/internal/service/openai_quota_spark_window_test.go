@@ -115,12 +115,12 @@ func TestBuildCodexSparkWindowExtraUpdates_ContainsCodexKeys(t *testing.T) {
 				MeteredFeature: "codex_bengalfox",
 				RateLimit: &OpenAIRateLimit{
 					PrimaryWindow: &OpenAIRateLimitWindow{
-						UsedPercent:        0.42,
+						UsedPercent:        new(float64(0.42)),
 						LimitWindowSeconds: 18000, // 300 min = 5 h
 						ResetAfterSeconds:  3600,
 					},
 					SecondaryWindow: &OpenAIRateLimitWindow{
-						UsedPercent:        0.15,
+						UsedPercent:        new(float64(0.15)),
 						LimitWindowSeconds: 604800, // 7 d
 						ResetAfterSeconds:  86400,
 					},
@@ -707,10 +707,10 @@ func TestCachePostResetSnapshot(t *testing.T) {
 		RateLimitResetCredits: credits,
 		RateLimit: &OpenAIRateLimit{
 			PrimaryWindow: &OpenAIRateLimitWindow{
-				UsedPercent: 0, LimitWindowSeconds: 5 * 60 * 60, ResetAfterSeconds: 5 * 60 * 60,
+				UsedPercent: new(float64(0)), LimitWindowSeconds: 5 * 60 * 60, ResetAfterSeconds: 5 * 60 * 60,
 			},
 			SecondaryWindow: &OpenAIRateLimitWindow{
-				UsedPercent: 0, LimitWindowSeconds: 7 * 24 * 60 * 60, ResetAfterSeconds: 7 * 24 * 60 * 60,
+				UsedPercent: new(float64(0)), LimitWindowSeconds: 7 * 24 * 60 * 60, ResetAfterSeconds: 7 * 24 * 60 * 60,
 			},
 		},
 	}
