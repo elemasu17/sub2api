@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	cache "github.com/patrickmn/go-cache"
@@ -16,6 +17,7 @@ import (
 const forwardedWeeklyTTL = 15 * time.Minute
 
 var forwardedWeekly = cache.New(forwardedWeeklyTTL, time.Minute)
+var forwardedWeeklyMu sync.Mutex
 
 type ForwardedWeeklySample struct {
 	UsedPercent float64   `json:"weekly_used_percent"`
@@ -71,7 +73,14 @@ func saveForwardedWeekly(account *Account, request *http.Request, response *http
 		}
 	}
 	if sample != nil {
-		forwardedWeekly.SetDefault(generation, *sample)
+		forwardedWeeklyMu.Lock()
+		defer forwardedWeeklyMu.Unlock()
+		if previous, ok := forwardedWeekly.Get(generation); ok {
+			if previousSample, valid := previous.(ForwardedWeeklySample); valid && !sample.ObservedAt.After(previousSample.ObservedAt) {
+				return
+			}
+		}
+		forwardedWeekly.Set(generation, *sample, forwardedWeeklyTTL)
 	}
 }
 
