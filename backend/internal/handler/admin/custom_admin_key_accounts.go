@@ -45,6 +45,11 @@ func scopedAdminAccountDTO(a *service.Account, p adminaccess.Policy) gin.H {
 		result["credentials"] = gin.H{"model_mapping": mapping}
 	}
 	if p.AllowsAccount("accounts.identity.read", resource) {
+		if p.AllowsAccount("openai.quota.read", resource) {
+			if binding := scopedOAuthBinding(a); binding != nil {
+				result["codex_oauth_binding"] = binding
+			}
+		}
 		credentials, _ := result["credentials"].(gin.H)
 		if credentials == nil {
 			credentials = gin.H{}
@@ -90,7 +95,7 @@ func (h *AccountHandler) ScopedAdminKeyAccounts(c *gin.Context) {
 	}
 	base := "/api/v1/admin/accounts"
 	// The observation handler performs its own pre/post account authorization.
-	if path == base+"/:id/codex-usage-observation" && c.Request.Method == "GET" {
+	if (path == base+"/:id/codex-usage-observation" || path == base+"/:id/codex-forwarded-weekly") && c.Request.Method == "GET" {
 		if !adminaccess.RouteAllowed(principal.Policy, c.Request.Method, path) {
 			c.Abort()
 			response.Error(c, 403, "上游额度读取未授权")
