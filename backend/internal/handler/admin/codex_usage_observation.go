@@ -2,6 +2,8 @@ package admin
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -40,6 +42,22 @@ func oauthGeneration(a *service.Account) string {
 	return hex.EncodeToString(sum[:])
 }
 
+var generationKey = func() [32]byte {
+	var key [32]byte
+	rand.Read(key[:])
+	return key
+}()
+
+func scopedOAuthBinding(a *service.Account) gin.H {
+	generation := oauthGeneration(a)
+	if generation == "" {
+		return nil
+	}
+	mac := hmac.New(sha256.New, generationKey[:])
+	mac.Write([]byte(generation))
+	return gin.H{"generation": hex.EncodeToString(mac.Sum(nil)), "workspace_id": a.GetChatGPTAccountID(), "user_id": a.GetChatGPTUserID()}
+}
+
 func (h *OpenAIOAuthHandler) observationAccount(c *gin.Context, id int64) (*service.Account, bool) {
 	if adminaccess.RestrictedFromContext(c.Request.Context()) != nil {
 		return scopedAuthorizedAccount(c, h.adminService, id, "openai.quota.read", true)
@@ -63,6 +81,20 @@ func workspaceBinding(nonce string, id int64, workspace string) string {
 
 type windowQuotaReader interface {
 	QueryUsageWindow(context.Context, *service.Account) (*service.OpenAIQuotaUsage, error)
+}
+
+func (h *OpenAIOAuthHandler) LastForwardedWeekly(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		response.BadRequest(c, "Invalid account")
+		return
+	}
+	account, ok := h.observationAccount(c, id)
+	if !ok {
+		return
+	}
+	response.Success(c, gin.H{"remote_account_id": id, "source": "forwarded_response", "sample": service.LastForwardedWeekly(account, time.Now())})
 }
 
 func (h *OpenAIOAuthHandler) CodexUsageObservation(c *gin.Context) {
