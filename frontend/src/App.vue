@@ -11,6 +11,7 @@ import { getSetupStatus } from '@/api/setup'
 import { updateFavicon } from '@/utils/branding'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
+import { connectPath, deviceLinkRevision, verifyPath } from '@/utils/codexDevice'
 
 const router = useRouter()
 const route = useRoute()
@@ -163,7 +164,7 @@ onMounted(async () => {
 
 <template>
   <NavigationProgress />
-  <RouterView />
+  <RouterView :key="route.path === connectPath || route.path === verifyPath ? deviceLinkRevision : undefined" />
   <Toast />
   <AnnouncementPopup />
   <AdminComplianceDialog />

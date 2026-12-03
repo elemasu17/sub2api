@@ -377,7 +377,7 @@
       <p class="text-gray-500 dark:text-dark-400">
         {{ t('auth.alreadyHaveAccount') }}
         <router-link
-          to="/login"
+          :to="route.query.redirect === connectPath ? { path: '/login', query: { redirect: connectPath } } : '/login'"
           class="font-medium text-primary-600 transition-colors hover:text-primary-500 dark:text-primary-400 dark:hover:text-primary-300"
         >
           {{ t('auth.signIn') }}
@@ -390,6 +390,7 @@
 <script setup lang="ts">
 import { computed, ref, reactive, onMounted, onUnmounted, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
+import { connectPath, deviceIntent } from '@/utils/codexDevice'
 import { useI18n } from 'vue-i18n'
 import { AuthLayout } from '@/components/layout'
 import LinuxDoOAuthSection from '@/components/auth/LinuxDoOAuthSection.vue'
@@ -1103,12 +1104,14 @@ async function handleRegister(): Promise<void> {
     }
 
     // If email verification is enabled, redirect to verification page
+    const pairing = route.query.redirect === connectPath ? deviceIntent() : null
     if (emailVerifyEnabled.value) {
       // Store registration data in sessionStorage
       sessionStorage.setItem(
         'register_data',
         JSON.stringify({
           email: formData.email,
+          ...(pairing ? { codex_user_code: pairing.code } : {}),
           password: formData.password,
           turnstile_token:
             turnstileEnabled.value || aliyunCaptchaEnabled.value ? turnstileToken.value : undefined,
@@ -1143,7 +1146,7 @@ async function handleRegister(): Promise<void> {
     appStore.showSuccess(t('auth.accountCreatedSuccess', { siteName: siteName.value }))
 
     // Redirect to dashboard
-    await router.push('/dashboard')
+    await router.push(pairing ? connectPath : '/dashboard')
   } catch (error: unknown) {
     // Handle registration error
     errorMessage.value = buildRegistrationErrorMessage(error, t('auth.registrationFailed'))

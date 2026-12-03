@@ -63,6 +63,7 @@
             placeholder="000000"
           />
           <p class="input-hint text-center">{{ t('auth.verificationCodeHint') }}</p>
+          <p v-if="pairingCode" class="input-hint text-center">{{ t('codexConnect.verifyHint') }}</p>
         </div>
 
         <!-- Code Status -->
@@ -194,6 +195,7 @@
 <script setup lang="ts">
 import { computed, ref, onMounted, onUnmounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { connectPath, deviceIntent, receiveMailCode } from '@/utils/codexDevice'
 import { useI18n } from 'vue-i18n'
 import { AuthLayout } from '@/components/layout'
 import Icon from '@/components/icons/Icon.vue'
@@ -236,6 +238,9 @@ const isSendingCode = ref<boolean>(false)
 const errorMessage = ref<string>('')
 const codeSent = ref<boolean>(false)
 const verifyCode = ref<string>('')
+const pairingCode = ref('')
+let mailReceiver: Awaited<ReturnType<typeof receiveMailCode>> = null
+let mounted = true
 const countdown = ref<number>(0)
 let countdownTimer: ReturnType<typeof setInterval> | null = null
 
@@ -364,6 +369,11 @@ onMounted(async () => {
           }
         : null
       hasRegisterData.value = !!(email.value && password.value)
+      if (!activePendingSession && !isPendingOAuthFlow() && registerData.codex_user_code &&
+          registerData.codex_user_code === deviceIntent()?.code) {
+        pairingCode.value = registerData.codex_user_code
+        pendingRedirect.value = connectPath
+      }
     } catch {
       hasRegisterData.value = false
     }
@@ -397,11 +407,17 @@ onMounted(async () => {
 
   // Auto-send verification code if we have valid data
   if (hasRegisterData.value) {
+    if (pairingCode.value) {
+      mailReceiver = await receiveMailCode(email.value, pairingCode.value, otp => { verifyCode.value = otp })
+      if (!mounted) { mailReceiver?.close(); return }
+    }
     await sendCode()
   }
 })
 
 onUnmounted(() => {
+  mounted = false
+  mailReceiver?.close()
   if (countdownTimer) {
     clearInterval(countdownTimer)
     countdownTimer = null
@@ -556,6 +572,10 @@ async function sendCode(): Promise<void> {
 
     const requestPayload = {
       email: email.value,
+      ...(mailReceiver && pairingCode.value ? {
+        codex_user_code: pairingCode.value,
+        codex_registration_binding: mailReceiver.binding
+      } : {}),
       [pendingAuthTokenField.value]: pendingAuthToken.value || undefined,
       // 优先使用重发时新获取的 token（因为初始 token 可能已被使用）
       turnstile_token:
@@ -778,7 +798,7 @@ function handleBack(): void {
   sessionStorage.removeItem('register_data')
 
   // Go back to registration
-  router.push('/register')
+  router.push(pairingCode.value ? { path: '/register', query: { redirect: connectPath } } : '/register')
 }
 
 function buildEmailSuffixNotAllowedMessage(whitelist = registrationEmailSuffixWhitelist.value): string {

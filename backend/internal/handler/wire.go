@@ -209,6 +209,7 @@ func ProvideHandlers(
 ) *Handlers {
 	return &Handlers{
 		Auth:             authHandler,
+		CodexDevice:      newCodexDeviceHandler(authHandler, apiKeyHandler),
 		User:             userHandler,
 		MCPOAuth:         mcpOAuthHandler,
 		APIKey:           apiKeyHandler,
