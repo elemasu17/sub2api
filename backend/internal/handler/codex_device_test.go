@@ -21,7 +21,7 @@ func TestCodexApprovalGroupInput(t *testing.T) {
 		{`{"user_code":"code","group_id":11}`, 11},
 		{`{"user_code":"code","group_id":9}`, 9},
 	} {
-		code, group, err := readCodexApproval(json.NewDecoder(strings.NewReader(tc.body)))
+		code, group, err := readCodexGroupRequest(json.NewDecoder(strings.NewReader(tc.body)), true)
 		require.NoError(t, err)
 		require.Equal(t, "code", code)
 		require.Equal(t, tc.id, group)
@@ -32,8 +32,31 @@ func TestCodexApprovalGroupInput(t *testing.T) {
 		`{"user_code":"a","group_id":9,"group_id":12}`, `{"user_code":"a","user_code":"b"}`,
 		`{"user_code":"a","Group_ID":11}`, `{"user_code":"a"} {}`,
 	} {
-		_, _, err := readCodexApproval(json.NewDecoder(strings.NewReader(body)))
+		_, _, err := readCodexGroupRequest(json.NewDecoder(strings.NewReader(body)), true)
 		require.Error(t, err)
+	}
+}
+
+func TestCodexStartGroup(t *testing.T) {
+	for _, tc := range []struct {
+		query, body string
+		group       int64
+	}{
+		{"", `{}`, 9}, {"?groups=1", `{"group_id":12}`, 12}, {"?groups=1", `{"group_id":11}`, 11}, {"?groups=1", `{"group_id":9}`, 9},
+		{"?groups=1", `{}`, 0}, {"", `{"group_id":12}`, 0}, {"?groups=1", `{"user_code":"code","group_id":12}`, 0},
+		{"?groups=0", `{}`, 0}, {"?groups=1&groups=1", `{"group_id":9}`, 0},
+	} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/start"+tc.query, strings.NewReader(tc.body))
+		got, ok := codexStartGroup(c)
+		if tc.group == 0 {
+			require.False(t, ok)
+			require.Equal(t, http.StatusBadRequest, w.Code)
+		} else {
+			require.True(t, ok)
+			require.Equal(t, tc.group, got)
+		}
 	}
 }
 

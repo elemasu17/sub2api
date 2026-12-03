@@ -36,10 +36,11 @@ func (h *CodexDeviceHandler) Start(c *gin.Context) {
 	if !CodexDeviceEnabled(c) {
 		return
 	}
-	if _, ok := codexDeviceInput(c, ""); !ok {
+	groupID, ok := codexStartGroup(c)
+	if !ok {
 		return
 	}
-	out, err := h.device.Start(c.Request.Context(), c.Query("groups") == "1")
+	out, err := h.device.Start(c.Request.Context(), groupID)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -56,7 +57,7 @@ func (h *CodexDeviceHandler) Approve(c *gin.Context) {
 		response.Unauthorized(c, "Login required")
 		return
 	}
-	code, groupID, ok := codexApprovalInput(c)
+	code, groupID, ok := codexGroupInput(c, true)
 	if !ok {
 		return
 	}
@@ -86,17 +87,31 @@ func (h *CodexDeviceHandler) exchange(c *gin.Context, ack bool) {
 	response.Success(c, out)
 }
 
-func codexApprovalInput(c *gin.Context) (string, int64, bool) {
+func codexStartGroup(c *gin.Context) (int64, bool) {
+	groups, present := c.Request.URL.Query()["groups"]
+	if !present {
+		_, ok := codexDeviceInput(c, "")
+		return service.CodexLegacyGroupID, ok
+	}
+	if len(groups) != 1 || groups[0] != "1" {
+		response.BadRequest(c, "Unsupported device group selection")
+		return 0, false
+	}
+	_, group, ok := codexGroupInput(c, false)
+	return group, ok
+}
+
+func codexGroupInput(c *gin.Context, approval bool) (string, int64, bool) {
 	decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 1024))
-	code, groupID, err := readCodexApproval(decoder)
+	code, groupID, err := readCodexGroupRequest(decoder, approval)
 	if err != nil {
-		response.BadRequest(c, "Invalid device approval")
+		response.BadRequest(c, "Invalid device group request")
 		return "", 0, false
 	}
 	return code, groupID, true
 }
 
-func readCodexApproval(d *json.Decoder) (string, int64, error) {
+func readCodexGroupRequest(d *json.Decoder, approval bool) (string, int64, error) {
 	d.UseNumber()
 	open, err := d.Token()
 	if err != nil || open != json.Delim('{') {
@@ -117,7 +132,7 @@ func readCodexApproval(d *json.Decoder) (string, int64, error) {
 		switch field {
 		case "user_code":
 			s, ok := value.(string)
-			if !ok || s == "" || code != "" {
+			if !approval || !ok || s == "" || code != "" {
 				return "", 0, errInvalidApproval
 			}
 			code = s
@@ -135,7 +150,7 @@ func readCodexApproval(d *json.Decoder) (string, int64, error) {
 			return "", 0, errInvalidApproval
 		}
 	}
-	if end, err := d.Token(); err != nil || end != json.Delim('}') || code == "" {
+	if end, err := d.Token(); err != nil || end != json.Delim('}') || (approval && code == "") || (!approval && !seenGroup) {
 		return "", 0, errInvalidApproval
 	}
 	if _, err := d.Token(); err != io.EOF {

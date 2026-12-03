@@ -68,7 +68,10 @@ func newCodexCodes() (CodexDeviceStart, error) {
 	}, nil
 }
 
-func (s *CodexDeviceService) Start(ctx context.Context, groupChoice bool) (CodexDeviceStart, error) {
+func (s *CodexDeviceService) Start(ctx context.Context, groupID int64) (CodexDeviceStart, error) {
+	if codexDeviceGroupName(groupID) == "" {
+		return CodexDeviceStart{}, infraerrors.New(http.StatusBadRequest, "CODEX_DEVICE_INVALID_GROUP", "Unsupported Codex group")
+	}
 	start, err := newCodexCodes()
 	if err != nil {
 		return start, err
@@ -82,9 +85,8 @@ func (s *CodexDeviceService) Start(ctx context.Context, groupChoice bool) (Codex
 	AND id IN (SELECT api_key_id FROM removed WHERE NOT acknowledged)`); err != nil {
 		return CodexDeviceStart{}, err
 	}
-	group := sql.NullInt64{Int64: CodexLegacyGroupID, Valid: !groupChoice}
 	_, err = s.DB.ExecContext(ctx, `INSERT INTO codex_device_sessions(device_hash,user_code_hash,expires_at,group_id)
-		VALUES ($1,$2,now()+$3 * interval '1 second',$4)`, codexHash(start.DeviceCode), codexHash(start.UserCode), start.ExpiresIn, group)
+		VALUES ($1,$2,now()+$3 * interval '1 second',$4)`, codexHash(start.DeviceCode), codexHash(start.UserCode), start.ExpiresIn, groupID)
 	return start, err
 }
 
@@ -107,9 +109,10 @@ func ValidateCodexMailSession(ctx context.Context, db *dbent.Client, code, bindi
 }
 
 type codexGrant struct {
-	user, key, version, group sql.NullInt64
-	expiry                    time.Time
-	active                    bool
+	user, key, version sql.NullInt64
+	group              int64
+	expiry             time.Time
+	active             bool
 }
 
 func loadCodexGrant(ctx context.Context, client *dbent.Client, byUserCode bool, code string) (codexGrant, error) {
@@ -134,17 +137,23 @@ func loadCodexGrant(ctx context.Context, client *dbent.Client, byUserCode bool, 
 	return grant, err
 }
 
-// Check status and eligibility again on approval, delivery and activation.
-func (s *CodexDeviceService) eligible(ctx context.Context, uid, groupID int64) (*User, error) {
-	var name string
+func codexDeviceGroupName(groupID int64) string {
 	switch groupID {
 	case CodexLegacyGroupID:
-		name = "特惠010"
+		return "特惠010"
 	case 11:
-		name = "稳定015"
+		return "稳定015"
 	case 12:
-		name = "稳定020"
+		return "稳定020"
 	default:
+		return ""
+	}
+}
+
+// Check status and eligibility again on approval, delivery and activation.
+func (s *CodexDeviceService) eligible(ctx context.Context, uid, groupID int64) (*User, error) {
+	name := codexDeviceGroupName(groupID)
+	if name == "" {
 		return nil, errCodexGroup
 	}
 	u, err := s.Keys.userRepo.GetByID(ctx, uid)
@@ -177,14 +186,17 @@ func (s *CodexDeviceService) Approve(ctx context.Context, code string, uid, grou
 	if err != nil {
 		return err
 	}
-	if (g.group.Valid && g.group.Int64 != groupID) || (g.user.Valid && (g.active || g.user.Int64 != uid)) {
+	if g.group != groupID {
+		return infraerrors.New(http.StatusConflict, "CODEX_DEVICE_GROUP_MISMATCH", "Group does not match the selection in the terminal")
+	}
+	if g.user.Valid && (g.active || g.user.Int64 != uid) {
 		return errCodexUsed
 	}
 	u, err := s.eligible(ctx, uid, groupID)
 	if err != nil {
 		return err
 	}
-	_, err = tx.Client().ExecContext(ctx, `UPDATE codex_device_sessions SET user_id=$2,token_version=$3,group_id=$4 WHERE user_code_hash=$1`, codexHash(code), uid, resolvedTokenVersion(u), groupID)
+	_, err = tx.Client().ExecContext(ctx, `UPDATE codex_device_sessions SET user_id=$2,token_version=$3 WHERE user_code_hash=$1`, codexHash(code), uid, resolvedTokenVersion(u))
 	if err != nil {
 		return err
 	}
@@ -219,7 +231,7 @@ func (s *CodexDeviceService) Exchange(ctx context.Context, code string, ack bool
 	if !g.user.Valid {
 		return CodexDeviceResult{Status: "pending"}, nil
 	}
-	u, err := s.eligible(ctx, g.user.Int64, g.group.Int64)
+	u, err := s.eligible(ctx, g.user.Int64, g.group)
 	if err != nil {
 		return CodexDeviceResult{}, err
 	}
@@ -230,7 +242,7 @@ func (s *CodexDeviceService) Exchange(ctx context.Context, code string, ack bool
 	if err != nil {
 		return CodexDeviceResult{}, err
 	}
-	result := CodexDeviceResult{Status: "approved", APIKey: key, GroupID: g.group.Int64}
+	result := CodexDeviceResult{Status: "approved", APIKey: key, GroupID: g.group}
 	if ack {
 		_, err = tx.Client().ExecContext(ctx, `UPDATE api_keys SET expires_at=NULL,updated_at=now() WHERE id=$1`, g.key.Int64)
 		if err != nil {
@@ -253,8 +265,7 @@ func (s *CodexDeviceService) Exchange(ctx context.Context, code string, ack bool
 
 func (s *CodexDeviceService) provisionalKey(ctx context.Context, client *dbent.Client, g codexGrant, code string) (string, error) {
 	if !g.key.Valid {
-		id := g.group.Int64
-		k, err := s.Keys.Create(ctx, g.user.Int64, CreateAPIKeyRequest{Name: "Codex Desktop", GroupID: &id})
+		k, err := s.Keys.Create(ctx, g.user.Int64, CreateAPIKeyRequest{Name: "Codex Desktop", GroupID: &g.group})
 		if err != nil {
 			return "", err
 		}
@@ -266,7 +277,7 @@ func (s *CodexDeviceService) provisionalKey(ctx context.Context, client *dbent.C
 		}
 		return k.Key, nil
 	}
-	rows, err := client.QueryContext(ctx, `SELECT key FROM api_keys WHERE id=$1 AND user_id=$2 AND group_id=$3 AND status='active' AND deleted_at IS NULL AND expires_at=$4 AND expires_at>now() FOR UPDATE`, g.key.Int64, g.user.Int64, g.group.Int64, g.expiry)
+	rows, err := client.QueryContext(ctx, `SELECT key FROM api_keys WHERE id=$1 AND user_id=$2 AND group_id=$3 AND status='active' AND deleted_at IS NULL AND expires_at=$4 AND expires_at>now() FOR UPDATE`, g.key.Int64, g.user.Int64, g.group, g.expiry)
 	if err != nil {
 		return "", err
 	}

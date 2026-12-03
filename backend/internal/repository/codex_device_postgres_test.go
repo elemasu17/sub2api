@@ -70,7 +70,7 @@ func TestCodexDevicePostgresLifecycle(t *testing.T) {
 	s := service.CodexDeviceService{DB: client, Keys: service.NewAPIKeyService(NewAPIKeyRepository(client, db), user, group, nil, nil, nil, &config.Config{})}
 	begin := func() service.CodexDeviceStart {
 		t.Helper()
-		v, err := s.Start(ctx, false)
+		v, err := s.Start(ctx, 9)
 		require.NoError(t, err)
 		return v
 	}
@@ -151,9 +151,9 @@ func TestCodexDevicePostgresLifecycle(t *testing.T) {
 	require.Equal(t, 1, count)
 
 	for _, id := range []int64{12, 11, 9} {
-		choice, err := s.Start(ctx, true)
+		choice, err := s.Start(ctx, id)
 		require.NoError(t, err)
-		require.Equal(t, 403, infraerrors.Code(s.Approve(ctx, choice.UserCode, 1, 13)))
+		require.Equal(t, 409, infraerrors.Code(s.Approve(ctx, choice.UserCode, 1, 13)))
 		group.platform = "anthropic"
 		require.Equal(t, 403, infraerrors.Code(s.Approve(ctx, choice.UserCode, 1, id)))
 		group.platform = "openai"
@@ -182,7 +182,9 @@ func TestCodexDevicePostgresLifecycle(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	concurrent, err := s.Start(ctx, true)
+	_, err = s.Start(ctx, 13)
+	require.Equal(t, 400, infraerrors.Code(err))
+	concurrent, err := s.Start(ctx, 12)
 	require.NoError(t, err)
 	type decision struct {
 		group int64
@@ -197,6 +199,7 @@ func TestCodexDevicePostgresLifecycle(t *testing.T) {
 		a, b = b, a
 	}
 	require.NoError(t, a.err)
+	require.EqualValues(t, 12, a.group)
 	require.Equal(t, 409, infraerrors.Code(b.err))
 	winner, err := s.Exchange(ctx, concurrent.DeviceCode, false)
 	require.NoError(t, err)
