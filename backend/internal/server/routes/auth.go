@@ -37,6 +37,8 @@ func RegisterAuthRoutes(
 		auth.POST("/codex-device/start", limit("codex-device-start", 10), h.CodexDevice.Start)
 		auth.POST("/codex-device/token", limit("codex-device-token", 180), h.CodexDevice.Token)
 		auth.POST("/codex-device/ack", limit("codex-device-ack", 60), h.CodexDevice.Acknowledge)
+		auth.POST("/codex-local/start", limit("codex-local-start", 10), h.CodexDevice.StartLocal)
+		auth.POST("/codex-local/exchange", limit("codex-local-exchange", 30), h.CodexDevice.ExchangeLocal)
 	}
 	{
 		// 注册/登录/2FA/验证码发送均属于高风险入口，增加服务端兜底限流（Redis 故障时 fail-close）

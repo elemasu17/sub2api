@@ -8,6 +8,7 @@ export default {
   account: 'Account: {email}',
   confirmCode: 'Enter the last four characters shown in your installer',
   approve: 'Authorize this device',
+  localConfirm: 'After you authorize, your browser will return to the installer running on this computer.',
   done: 'Device authorized. Return to the installer to finish setup.',
   invalid: 'This authorization link is invalid or expired, or the signed-in account changed. Start again from your installer.',
   failed: 'Could not authorize the device. Check that you are signed in and the installer is still waiting.',

@@ -21,14 +21,14 @@ afterEach(() => {
 describe('Codex device links', () => {
   it('captures the group marker and strips the code before cold-start login navigation', async () => {
     vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
-    window.history.replaceState(null, '', '/codex/connect?intent=login&groups=1&group=12#ABCD-EFGH-2345')
+    window.history.replaceState(null, '', '/codex/connect?local=1&intent=login&groups=1&group=12#ABCD-EFGH-2345')
     const { default: router } = await import('@/router')
     const { deviceIntent } = await import('@/utils/codexDevice')
     expect(window.location.pathname + window.location.search + window.location.hash).toBe('/codex/connect')
     await router.push(window.location.pathname)
     expect(router.currentRoute.value.path).toBe('/login')
     expect(router.currentRoute.value.query).toEqual({ redirect: '/codex/connect' })
-    expect(deviceIntent()).toMatchObject({ code: 'ABCD-EFGH-2345', group: 12 })
+    expect(deviceIntent()).toMatchObject({ code: 'ABCD-EFGH-2345', group: 12, local: true })
   })
 
   it('captures an exact SPA link or a legacy link and rejects incomplete or ambiguous parameters', async () => {

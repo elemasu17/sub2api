@@ -4,7 +4,10 @@ package repository
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -66,6 +69,10 @@ func TestCodexDevicePostgresLifecycle(t *testing.T) {
 	var legacyGroup int64
 	require.NoError(t, db.QueryRow("SELECT group_id FROM codex_device_sessions WHERE device_hash='legacy-device'").Scan(&legacyGroup))
 	require.EqualValues(t, 9, legacyGroup)
+	migration, err = os.ReadFile("../../migrations/255_codex_local_authorization.sql")
+	require.NoError(t, err)
+	_, err = db.Exec(string(migration))
+	require.NoError(t, err)
 	user, group := &codexTestUser{}, &codexTestGroup{platform: "openai", status: "active"}
 	s := service.CodexDeviceService{DB: client, Keys: service.NewAPIKeyService(NewAPIKeyRepository(client, db), user, group, nil, nil, nil, &config.Config{})}
 	begin := func() service.CodexDeviceStart {
@@ -204,4 +211,68 @@ func TestCodexDevicePostgresLifecycle(t *testing.T) {
 	winner, err := s.Exchange(ctx, concurrent.DeviceCode, false)
 	require.NoError(t, err)
 	require.Equal(t, a.group, winner.GroupID)
+	t.Run("local browser code and PKCE exchange", func(t *testing.T) {
+		verifier := strings.Repeat("A", 43)
+		digest := sha256.Sum256([]byte(verifier))
+		req := service.CodexLocalRequest{
+			GroupID: 12, RedirectURI: "http://127.0.0.1:41888/codex/callback",
+			State: strings.Repeat("A", 43), Method: "S256", Challenge: base64.RawURLEncoding.EncodeToString(digest[:]),
+		}
+		grant, err := s.StartLocal(ctx, req)
+		require.NoError(t, err)
+		require.NoError(t, service.ValidateCodexMailSession(ctx, client, grant.UserCode, binding))
+		require.Error(t, s.Approve(ctx, grant.UserCode, 1, 12))
+		_, err = s.ApproveLocal(ctx, d.UserCode, 1, 9)
+		require.Error(t, err)
+		_, err = s.ApproveLocal(ctx, grant.UserCode, 1, 11)
+		require.Error(t, err)
+		callback, err := s.ApproveLocal(ctx, grant.UserCode, 1, 12)
+		require.NoError(t, err)
+		_, err = s.ApproveLocal(ctx, grant.UserCode, 2, 12)
+		require.Error(t, err)
+		u, err := url.Parse(callback)
+		require.NoError(t, err)
+		code := u.Query().Get("code")
+		require.Equal(t, req.State, u.Query().Get("state"))
+		require.Equal(t, 2, len(u.Query()))
+		u.RawQuery = ""
+		require.Equal(t, req.RedirectURI, u.String())
+		_, err = s.Exchange(ctx, code, false)
+		require.Error(t, err)
+		valid := service.CodexLocalExchangeRequest{Code: code, Verifier: verifier, RedirectURI: req.RedirectURI}
+		for _, wrong := range []service.CodexLocalExchangeRequest{
+			{Code: code, Verifier: strings.Repeat("B", 43), RedirectURI: req.RedirectURI},
+			{Code: code, Verifier: verifier, RedirectURI: "http://127.0.0.1:41889/codex/callback"},
+		} {
+			_, err := s.ExchangeLocal(ctx, wrong)
+			require.Error(t, err)
+		}
+		type exchangeResult struct {
+			r   service.CodexLocalExchange
+			err error
+		}
+		exchanges := make(chan exchangeResult, 2)
+		for range 2 {
+			go func() { r, err := s.ExchangeLocal(ctx, valid); exchanges <- exchangeResult{r, err} }()
+		}
+		first, second := <-exchanges, <-exchanges
+		if first.err != nil {
+			first, second = second, first
+		}
+		require.NoError(t, first.err)
+		require.Error(t, second.err)
+		require.EqualValues(t, 12, first.r.GroupID)
+		result, err := s.Exchange(ctx, first.r.DeviceCode, false)
+		require.NoError(t, err)
+		require.EqualValues(t, 12, result.GroupID)
+		ack, err := s.Exchange(ctx, first.r.DeviceCode, true)
+		require.NoError(t, err)
+		require.Equal(t, "active", ack.Status)
+		expired, err := s.StartLocal(ctx, req)
+		require.NoError(t, err)
+		_, err = db.Exec("UPDATE codex_local_authorizations SET expires_at=now()-interval '1 minute'")
+		require.NoError(t, err)
+		_, err = s.ApproveLocal(ctx, expired.UserCode, 1, 12)
+		require.Error(t, err)
+	})
 }

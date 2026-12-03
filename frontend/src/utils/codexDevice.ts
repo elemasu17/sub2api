@@ -12,7 +12,7 @@ export const deviceGroupLabels = {
   12: 'codexConnect.stable020', 11: 'codexConnect.stable015', 9: 'codexConnect.discount010'
 } as const
 type GroupID = keyof typeof deviceGroupLabels
-type Intent = { code: string; expires: number; account?: number; group: GroupID }
+type Intent = { code: string; expires: number; account?: number; group: GroupID; local?: true }
 type MailProof = { email: string; userCode: string; otp: string; binding: string }
 let mailProof: MailProof | null = null
 let formIntent: 'login' | 'register' | null = null
@@ -27,7 +27,7 @@ export function deviceIntent(): Intent | null {
     if (value && codePattern.test(value.code) && Number.isSafeInteger(value.expires) && value.expires > Date.now()) {
       const group = value.group === undefined ? 9 : value.group
       if (group === 9 || group === 11 || group === 12) {
-        return { code: value.code, expires: value.expires, account: value.account, group }
+        return { code: value.code, expires: value.expires, account: value.account, group, ...(value.local === true ? { local: true as const } : {}) }
       }
     }
   } catch { /* Invalid or unavailable tab state. */ }
@@ -51,15 +51,16 @@ function installerGroup(marker: unknown, group: unknown): GroupID | undefined {
   if (marker === '1' && (group === '9' || group === '11' || group === '12')) return Number(group) as GroupID
 }
 
-export function captureDeviceFragment(path: string, hash: string, form?: unknown, groups?: unknown, selected?: unknown) {
+export function captureDeviceFragment(path: string, hash: string, form?: unknown, groups?: unknown, selected?: unknown, local?: unknown) {
   deviceLinkRevision.value++
   formIntent = null
   if (path === connectPath) {
     const code = hash.slice(1)
     clearDeviceIntent()
     const group = installerGroup(groups, selected)
+    if (local !== undefined && (local !== '1' || groups !== '1')) return
     if (group !== undefined && codePattern.test(code)) {
-      sessionStorage.setItem(storageKey, JSON.stringify({ code, expires: Date.now() + ttl, group }))
+      sessionStorage.setItem(storageKey, JSON.stringify({ code, expires: Date.now() + ttl, group, ...(local === '1' ? { local: true } : {}) }))
       if (form === 'login' || form === 'register') formIntent = form
     }
   } else if (path === verifyPath) {

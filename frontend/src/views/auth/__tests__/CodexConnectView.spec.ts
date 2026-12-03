@@ -46,6 +46,26 @@ describe('browser device confirmation', () => {
     view.unmount()
   })
 
+  it.each(['login','register'])('requires a click but no typed suffix after local %s', async form => {
+    captureDeviceFragment(connectPath, '#' + code, form, '1', '12', '1')
+    session.signedIn = false
+    const loggedOut = mount(CodexConnectView, { global: { stubs: { RouterLink: RouterLinkStub } } })
+    expect(loggedOut.find('form').exists()).toBe(false)
+    loggedOut.unmount()
+    session.signedIn = true
+    const view = mount(CodexConnectView)
+    expect(view.find('input').exists()).toBe(false)
+    expect(view.text()).toContain('codexConnect.localConfirm')
+    expect(fetchMock).not.toHaveBeenCalled()
+    fetchMock.mockResolvedValue({ ok: true, json: () => ({ code: 0, data: {redirect_uri:'https://external.invalid'} }) })
+    await view.get('form').trigger('submit')
+    await flushPromises()
+    expect(fetchMock).toHaveBeenCalledWith('/api/v1/codex-local/approve', expect.objectContaining({body:JSON.stringify({user_code:code,group_id:12})}))
+    expect(view.text()).toContain('codexConnect.failed')
+    expect(deviceIntent()?.local).toBe(true)
+    view.unmount()
+  })
+
   it.each(['login', 'register'])('retains the selection after %s and retries the same group', async form => {
     captureDeviceFragment(connectPath, '#' + code, undefined, '1', '11')
     session.signedIn = false
