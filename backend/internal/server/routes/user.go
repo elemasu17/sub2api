@@ -26,6 +26,7 @@ func RegisterUserRoutes(
 	authenticated.Use(gin.HandlerFunc(auditLog))
 	if h.CodexDevice != nil {
 		authenticated.POST("/codex-device/approve", h.CodexDevice.Approve)
+		authenticated.POST("/codex-local/approve", h.CodexDevice.ApproveLocal)
 	}
 	{
 		// 用户接口

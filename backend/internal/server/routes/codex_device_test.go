@@ -24,11 +24,14 @@ func TestCodexDeviceRoutesRequireJWTOnApproval(t *testing.T) {
 	for _, route := range router.Routes() {
 		paths[route.Method+" "+route.Path] = true
 	}
-	for _, suffix := range []string{"auth/codex-device/start", "auth/codex-device/token", "auth/codex-device/ack", "codex-device/approve"} {
+	for _, suffix := range []string{"auth/codex-device/start", "auth/codex-device/token", "auth/codex-device/ack", "codex-device/approve", "auth/codex-local/start", "auth/codex-local/exchange", "codex-local/approve"} {
 		require.True(t, paths["POST /api/v1/"+suffix], suffix)
 		require.False(t, paths["GET /api/v1/"+suffix], suffix)
 	}
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/codex-device/approve", nil))
+	require.Equal(t, http.StatusUnauthorized, rec.Code)
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/codex-local/approve", nil))
 	require.Equal(t, http.StatusUnauthorized, rec.Code)
 }

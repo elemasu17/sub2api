@@ -76,13 +76,7 @@ func (s *CodexDeviceService) Start(ctx context.Context, groupID int64) (CodexDev
 	if err != nil {
 		return start, err
 	}
-	// Retire abandoned keys and discard expired grants in bounded batches.
-	if _, err = s.DB.ExecContext(ctx, `WITH expired AS (
-		SELECT device_hash FROM codex_device_sessions WHERE expires_at <= now() ORDER BY expires_at LIMIT 100 FOR UPDATE SKIP LOCKED
-	), removed AS (
-		DELETE FROM codex_device_sessions WHERE device_hash IN (SELECT device_hash FROM expired) RETURNING api_key_id, acknowledged
-	) UPDATE api_keys SET deleted_at=now(), updated_at=now() WHERE deleted_at IS NULL AND expires_at <= now()
-	AND id IN (SELECT api_key_id FROM removed WHERE NOT acknowledged)`); err != nil {
+	if err := s.cleanupDeviceGrants(ctx); err != nil {
 		return CodexDeviceStart{}, err
 	}
 	_, err = s.DB.ExecContext(ctx, `INSERT INTO codex_device_sessions(device_hash,user_code_hash,expires_at,group_id)
@@ -90,11 +84,22 @@ func (s *CodexDeviceService) Start(ctx context.Context, groupID int64) (CodexDev
 	return start, err
 }
 
+func (s *CodexDeviceService) cleanupDeviceGrants(ctx context.Context) error {
+	_, err := s.DB.ExecContext(ctx, `WITH expired AS (
+		SELECT device_hash FROM codex_device_sessions WHERE expires_at <= now() ORDER BY expires_at LIMIT 100 FOR UPDATE SKIP LOCKED
+	), removed AS (
+		DELETE FROM codex_device_sessions WHERE device_hash IN (SELECT device_hash FROM expired) RETURNING api_key_id, acknowledged
+	) UPDATE api_keys SET deleted_at=now(), updated_at=now() WHERE deleted_at IS NULL AND expires_at <= now()
+	AND id IN (SELECT api_key_id FROM removed WHERE NOT acknowledged)`)
+	return err
+}
+
 func ValidateCodexMailSession(ctx context.Context, db *dbent.Client, code, binding string) error {
 	if !codexUserCode.MatchString(code) || !codexBinding.MatchString(binding) {
 		return errCodexGone
 	}
-	rows, err := db.QueryContext(ctx, `SELECT 1 FROM codex_device_sessions WHERE user_code_hash=$1 AND user_id IS NULL AND expires_at>now()`, codexHash(code))
+	rows, err := db.QueryContext(ctx, `SELECT 1 FROM codex_device_sessions WHERE user_code_hash=$1 AND user_id IS NULL AND expires_at>now()
+		UNION ALL SELECT 1 FROM codex_local_authorizations WHERE user_code_hash=$1 AND user_id IS NULL AND expires_at>now()`, codexHash(code))
 	if err != nil {
 		return err
 	}

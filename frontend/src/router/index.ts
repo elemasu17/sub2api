@@ -759,8 +759,8 @@ const routes: RouteRecordRaw[] = [
  */
 // Strip emailed proofs before the router or its navigation observers see the URL.
 if ([connectPath, verifyPath].includes(window.location.pathname) && (window.location.hash || window.location.search)) {
-  const { intent, groups, group } = parseQuery(window.location.search)
-  captureDeviceFragment(window.location.pathname, window.location.hash, intent, groups, group)
+  const { intent, groups, group, local } = parseQuery(window.location.search)
+  captureDeviceFragment(window.location.pathname, window.location.hash, intent, groups, group, local)
   window.history.replaceState(window.history.state, '', window.location.pathname)
 }
 const router = createRouter({
@@ -815,7 +815,7 @@ function isBackendModePublicRouteAllowed(path: string, hasPendingAuthSession: bo
 
 router.beforeEach(async (to, _from, next) => {
   if ([connectPath, verifyPath].includes(to.path) && (to.hash || Object.keys(to.query).length)) {
-    captureDeviceFragment(to.path, to.hash, to.query.intent, to.query.groups, to.query.group)
+    captureDeviceFragment(to.path, to.hash, to.query.intent, to.query.groups, to.query.group, to.query.local)
     next({ path: to.path, replace: true, force: true })
     return
   }
