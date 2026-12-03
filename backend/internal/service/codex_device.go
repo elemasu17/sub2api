@@ -16,8 +16,7 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
-const codexGroupID int64 = 9
-const codexGroupName = "特惠010"
+const CodexLegacyGroupID int64 = 9
 const codexSessionSeconds = 900
 
 var (
@@ -26,7 +25,7 @@ var (
 	codexDeviceCode = regexp.MustCompile("^[A-Za-z0-9_-]{43}$")
 	errCodexGone    = infraerrors.New(http.StatusGone, "CODEX_DEVICE_EXPIRED", "Invalid or expired pairing")
 	errCodexUsed    = infraerrors.New(http.StatusConflict, "CODEX_DEVICE_USED", "Pairing has already been used")
-	errCodexGroup   = infraerrors.Forbidden("CODEX_GROUP_UNAVAILABLE", "Group 9 is unavailable for this account")
+	errCodexGroup   = infraerrors.Forbidden("CODEX_GROUP_UNAVAILABLE", "Selected group is unavailable for this account")
 )
 
 type CodexDeviceStart struct {
@@ -69,7 +68,10 @@ func newCodexCodes() (CodexDeviceStart, error) {
 	}, nil
 }
 
-func (s *CodexDeviceService) Start(ctx context.Context) (CodexDeviceStart, error) {
+func (s *CodexDeviceService) Start(ctx context.Context, groupID int64) (CodexDeviceStart, error) {
+	if codexDeviceGroupName(groupID) == "" {
+		return CodexDeviceStart{}, infraerrors.New(http.StatusBadRequest, "CODEX_DEVICE_INVALID_GROUP", "Unsupported Codex group")
+	}
 	start, err := newCodexCodes()
 	if err != nil {
 		return start, err
@@ -83,8 +85,8 @@ func (s *CodexDeviceService) Start(ctx context.Context) (CodexDeviceStart, error
 	AND id IN (SELECT api_key_id FROM removed WHERE NOT acknowledged)`); err != nil {
 		return CodexDeviceStart{}, err
 	}
-	_, err = s.DB.ExecContext(ctx, `INSERT INTO codex_device_sessions(device_hash,user_code_hash,expires_at)
-		VALUES ($1,$2,now()+$3 * interval '1 second')`, codexHash(start.DeviceCode), codexHash(start.UserCode), start.ExpiresIn)
+	_, err = s.DB.ExecContext(ctx, `INSERT INTO codex_device_sessions(device_hash,user_code_hash,expires_at,group_id)
+		VALUES ($1,$2,now()+$3 * interval '1 second',$4)`, codexHash(start.DeviceCode), codexHash(start.UserCode), start.ExpiresIn, groupID)
 	return start, err
 }
 
@@ -108,6 +110,7 @@ func ValidateCodexMailSession(ctx context.Context, db *dbent.Client, code, bindi
 
 type codexGrant struct {
 	user, key, version sql.NullInt64
+	group              int64
 	expiry             time.Time
 	active             bool
 }
@@ -117,7 +120,7 @@ func loadCodexGrant(ctx context.Context, client *dbent.Client, byUserCode bool, 
 	if byUserCode {
 		selector = "user_code_hash"
 	}
-	rows, err := client.QueryContext(ctx, `SELECT user_id,api_key_id,token_version,expires_at,acknowledged FROM codex_device_sessions
+	rows, err := client.QueryContext(ctx, `SELECT user_id,api_key_id,token_version,expires_at,acknowledged,group_id FROM codex_device_sessions
 		WHERE `+selector+`=$1 AND expires_at>now() FOR UPDATE`, codexHash(code))
 	if err != nil {
 		return codexGrant{}, err
@@ -130,30 +133,47 @@ func loadCodexGrant(ctx context.Context, client *dbent.Client, byUserCode bool, 
 		return codexGrant{}, errCodexGone
 	}
 	var grant codexGrant
-	err = rows.Scan(&grant.user, &grant.key, &grant.version, &grant.expiry, &grant.active)
+	err = rows.Scan(&grant.user, &grant.key, &grant.version, &grant.expiry, &grant.active, &grant.group)
 	return grant, err
 }
 
+func codexDeviceGroupName(groupID int64) string {
+	switch groupID {
+	case CodexLegacyGroupID:
+		return "特惠010"
+	case 11:
+		return "稳定015"
+	case 12:
+		return "稳定020"
+	default:
+		return ""
+	}
+}
+
 // Check status and eligibility again on approval, delivery and activation.
-func (s *CodexDeviceService) eligible(ctx context.Context, uid int64) (*User, error) {
+func (s *CodexDeviceService) eligible(ctx context.Context, uid, groupID int64) (*User, error) {
+	name := codexDeviceGroupName(groupID)
+	if name == "" {
+		return nil, errCodexGroup
+	}
 	u, err := s.Keys.userRepo.GetByID(ctx, uid)
 	if err != nil {
 		return nil, err
 	}
-	g, err := s.Keys.groupRepo.GetByIDLite(ctx, codexGroupID)
+	g, err := s.Keys.groupRepo.GetByIDLite(ctx, groupID)
 	if err != nil {
 		if errors.Is(err, ErrGroupNotFound) {
 			return nil, errCodexGroup
 		}
 		return nil, err
 	}
-	if !u.IsActive() || !g.IsActive() || g.ID != codexGroupID || g.Name != codexGroupName || !s.Keys.canUserBindGroup(ctx, u, g) {
+	if !u.IsActive() || !g.IsActive() || g.ID != groupID || g.Name != name || g.Platform != PlatformOpenAI || !s.Keys.canUserBindGroup(ctx, u, g) {
 		return nil, errCodexGroup
 	}
 	return u, nil
 }
 
-func (s *CodexDeviceService) Approve(ctx context.Context, code string, uid int64) error {
+func (s *CodexDeviceService) Approve(ctx context.Context, code string, uid, groupID int64) error {
 	if !codexUserCode.MatchString(code) || uid <= 0 {
 		return errCodexGone
 	}
@@ -166,10 +186,13 @@ func (s *CodexDeviceService) Approve(ctx context.Context, code string, uid int64
 	if err != nil {
 		return err
 	}
+	if g.group != groupID {
+		return infraerrors.New(http.StatusConflict, "CODEX_DEVICE_GROUP_MISMATCH", "Group does not match the selection in the terminal")
+	}
 	if g.user.Valid && (g.active || g.user.Int64 != uid) {
 		return errCodexUsed
 	}
-	u, err := s.eligible(ctx, uid)
+	u, err := s.eligible(ctx, uid, groupID)
 	if err != nil {
 		return err
 	}
@@ -208,7 +231,7 @@ func (s *CodexDeviceService) Exchange(ctx context.Context, code string, ack bool
 	if !g.user.Valid {
 		return CodexDeviceResult{Status: "pending"}, nil
 	}
-	u, err := s.eligible(ctx, g.user.Int64)
+	u, err := s.eligible(ctx, g.user.Int64, g.group)
 	if err != nil {
 		return CodexDeviceResult{}, err
 	}
@@ -219,7 +242,7 @@ func (s *CodexDeviceService) Exchange(ctx context.Context, code string, ack bool
 	if err != nil {
 		return CodexDeviceResult{}, err
 	}
-	result := CodexDeviceResult{Status: "approved", APIKey: key, GroupID: codexGroupID}
+	result := CodexDeviceResult{Status: "approved", APIKey: key, GroupID: g.group}
 	if ack {
 		_, err = tx.Client().ExecContext(ctx, `UPDATE api_keys SET expires_at=NULL,updated_at=now() WHERE id=$1`, g.key.Int64)
 		if err != nil {
@@ -242,8 +265,7 @@ func (s *CodexDeviceService) Exchange(ctx context.Context, code string, ack bool
 
 func (s *CodexDeviceService) provisionalKey(ctx context.Context, client *dbent.Client, g codexGrant, code string) (string, error) {
 	if !g.key.Valid {
-		id := codexGroupID
-		k, err := s.Keys.Create(ctx, g.user.Int64, CreateAPIKeyRequest{Name: "Codex Desktop", GroupID: &id})
+		k, err := s.Keys.Create(ctx, g.user.Int64, CreateAPIKeyRequest{Name: "Codex Desktop", GroupID: &g.group})
 		if err != nil {
 			return "", err
 		}
@@ -255,7 +277,7 @@ func (s *CodexDeviceService) provisionalKey(ctx context.Context, client *dbent.C
 		}
 		return k.Key, nil
 	}
-	rows, err := client.QueryContext(ctx, `SELECT key FROM api_keys WHERE id=$1 AND user_id=$2 AND group_id=$3 AND status='active' AND deleted_at IS NULL AND expires_at=$4 AND expires_at>now() FOR UPDATE`, g.key.Int64, g.user.Int64, codexGroupID, g.expiry)
+	rows, err := client.QueryContext(ctx, `SELECT key FROM api_keys WHERE id=$1 AND user_id=$2 AND group_id=$3 AND status='active' AND deleted_at IS NULL AND expires_at=$4 AND expires_at>now() FOR UPDATE`, g.key.Int64, g.user.Int64, g.group, g.expiry)
 	if err != nil {
 		return "", err
 	}

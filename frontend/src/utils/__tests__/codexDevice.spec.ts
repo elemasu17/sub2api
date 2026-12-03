@@ -20,6 +20,21 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
 
 describe('device registration exchange', () => {
+  it('requires a single allowed installer group and keeps it across email verification', () => {
+    expect(deviceIntent()?.group).toBe(9)
+    for (const [marker, group] of [['1', undefined], ['1', ['11', '12']], ['1', '012'], [undefined, '12'], [['1', '1'], '12']]) {
+      captureDeviceFragment(connectPath, '#' + code, 'register', marker, group)
+      expect(deviceIntent()).toBeNull()
+      expect(takeDeviceForm(false)).toBeNull()
+    }
+    captureDeviceFragment(connectPath, '#' + code, 'login', '1', '11')
+    expect(takeDeviceForm(false)).toBe('login')
+    captureDeviceFragment(verifyPath, '#invalid')
+    expect(bindDeviceAccount(7)).toBe(true)
+    expect(deviceIntent()).toMatchObject({ group: 11, account: 7 })
+    captureDeviceFragment(connectPath, '#WXYZ-ABCD-5672', 'register', '1', '12')
+    expect(deviceIntent()?.group).toBe(12)
+  })
   it('opens the chosen form once for a signed-out device holder', () => {
     for (const form of ['login', 'register']) {
       captureDeviceFragment(connectPath, '#' + code, form)

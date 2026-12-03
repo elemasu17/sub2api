@@ -28,11 +28,17 @@ func (u *codexTestUser) GetByID(_ context.Context, id int64) (*service.User, err
 type codexTestGroup struct {
 	service.GroupRepository
 	name      string
+	platform  string
+	status    string
 	exclusive bool
 }
 
 func (g *codexTestGroup) GetByIDLite(_ context.Context, id int64) (*service.Group, error) {
-	return &service.Group{ID: id, Name: g.name, Status: "active", IsExclusive: g.exclusive}, nil
+	name := g.name
+	if name == "" {
+		name = map[int64]string{9: "特惠010", 11: "稳定015", 12: "稳定020"}[id]
+	}
+	return &service.Group{ID: id, Name: name, Platform: g.platform, Status: g.status, IsExclusive: g.exclusive}, nil
 }
 func (g *codexTestGroup) GetByID(ctx context.Context, id int64) (*service.Group, error) {
 	return g.GetByIDLite(ctx, id)
@@ -50,9 +56,24 @@ func TestCodexDevicePostgresLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	_, err = db.Exec(string(migration))
 	require.NoError(t, err)
-	user, group := &codexTestUser{}, &codexTestGroup{name: "特惠010"}
+	_, err = db.Exec(`INSERT INTO codex_device_sessions(device_hash,user_code_hash,expires_at)
+		VALUES ('legacy-device','legacy-user',now()+interval '1 minute')`)
+	require.NoError(t, err)
+	migration, err = os.ReadFile("../../migrations/254_codex_device_group_choice.sql")
+	require.NoError(t, err)
+	_, err = db.Exec(string(migration))
+	require.NoError(t, err)
+	var legacyGroup int64
+	require.NoError(t, db.QueryRow("SELECT group_id FROM codex_device_sessions WHERE device_hash='legacy-device'").Scan(&legacyGroup))
+	require.EqualValues(t, 9, legacyGroup)
+	user, group := &codexTestUser{}, &codexTestGroup{platform: "openai", status: "active"}
 	s := service.CodexDeviceService{DB: client, Keys: service.NewAPIKeyService(NewAPIKeyRepository(client, db), user, group, nil, nil, nil, &config.Config{})}
-	begin := func() service.CodexDeviceStart { t.Helper(); v, err := s.Start(ctx); require.NoError(t, err); return v }
+	begin := func() service.CodexDeviceStart {
+		t.Helper()
+		v, err := s.Start(ctx, 9)
+		require.NoError(t, err)
+		return v
+	}
 	d := begin()
 	binding := strings.Repeat("a", 64)
 	require.NoError(t, service.ValidateCodexMailSession(ctx, client, d.UserCode, binding))
@@ -62,14 +83,15 @@ func TestCodexDevicePostgresLifecycle(t *testing.T) {
 	require.Equal(t, "pending", pending.Status)
 	require.Empty(t, pending.APIKey)
 	group.exclusive = true
-	require.Equal(t, 403, infraerrors.Code(s.Approve(ctx, d.UserCode, 1)))
+	require.Equal(t, 403, infraerrors.Code(s.Approve(ctx, d.UserCode, 1, 9)))
 	group.exclusive = false
+	require.Equal(t, 409, infraerrors.Code(s.Approve(ctx, d.UserCode, 1, 12)))
 	group.name = "replacement"
-	require.Equal(t, 403, infraerrors.Code(s.Approve(ctx, d.UserCode, 1)))
-	group.name = "特惠010"
-	require.NoError(t, s.Approve(ctx, d.UserCode, 1))
-	require.NoError(t, s.Approve(ctx, d.UserCode, 1))
-	require.Equal(t, 409, infraerrors.Code(s.Approve(ctx, d.UserCode, 2)))
+	require.Equal(t, 403, infraerrors.Code(s.Approve(ctx, d.UserCode, 1, 9)))
+	group.name = ""
+	require.NoError(t, s.Approve(ctx, d.UserCode, 1, 9))
+	require.NoError(t, s.Approve(ctx, d.UserCode, 1, 9))
+	require.Equal(t, 409, infraerrors.Code(s.Approve(ctx, d.UserCode, 2, 9)))
 	require.Error(t, service.ValidateCodexMailSession(ctx, client, d.UserCode, binding))
 	_, err = s.Exchange(ctx, d.UserCode, false)
 	require.Equal(t, 410, infraerrors.Code(err))
@@ -116,7 +138,7 @@ func TestCodexDevicePostgresLifecycle(t *testing.T) {
 	_, err = s.Exchange(ctx, d.DeviceCode, false)
 	require.Equal(t, 409, infraerrors.Code(err))
 	unclaimed := begin()
-	require.NoError(t, s.Approve(ctx, unclaimed.UserCode, 1))
+	require.NoError(t, s.Approve(ctx, unclaimed.UserCode, 1, 9))
 	_, err = s.Exchange(ctx, unclaimed.DeviceCode, false)
 	require.NoError(t, err)
 	_, err = db.Exec(`UPDATE codex_device_sessions SET expires_at=now()-interval '1 second' WHERE NOT acknowledged;
@@ -127,4 +149,59 @@ func TestCodexDevicePostgresLifecycle(t *testing.T) {
 	begin()
 	require.NoError(t, db.QueryRow("SELECT count(*) FROM api_keys WHERE deleted_at IS NULL").Scan(&count))
 	require.Equal(t, 1, count)
+
+	for _, id := range []int64{12, 11, 9} {
+		choice, err := s.Start(ctx, id)
+		require.NoError(t, err)
+		require.Equal(t, 409, infraerrors.Code(s.Approve(ctx, choice.UserCode, 1, 13)))
+		group.platform = "anthropic"
+		require.Equal(t, 403, infraerrors.Code(s.Approve(ctx, choice.UserCode, 1, id)))
+		group.platform = "openai"
+		require.NoError(t, s.Approve(ctx, choice.UserCode, 1, id))
+		require.NoError(t, s.Approve(ctx, choice.UserCode, 1, id))
+		other := int64(11)
+		if id == other {
+			other = 12
+		}
+		require.Equal(t, 409, infraerrors.Code(s.Approve(ctx, choice.UserCode, 1, other)))
+		group.status = "inactive"
+		_, err = s.Exchange(ctx, choice.DeviceCode, false)
+		require.Equal(t, 403, infraerrors.Code(err))
+		group.status = "active"
+		key, err := s.Exchange(ctx, choice.DeviceCode, false)
+		require.NoError(t, err)
+		require.Equal(t, id, key.GroupID)
+		var stored int64
+		require.NoError(t, db.QueryRow("SELECT group_id FROM api_keys WHERE key=$1", key.APIKey).Scan(&stored))
+		require.Equal(t, id, stored)
+		group.exclusive = true
+		_, err = s.Exchange(ctx, choice.DeviceCode, true)
+		require.Equal(t, 403, infraerrors.Code(err))
+		group.exclusive = false
+		_, err = s.Exchange(ctx, choice.DeviceCode, true)
+		require.NoError(t, err)
+	}
+
+	_, err = s.Start(ctx, 13)
+	require.Equal(t, 400, infraerrors.Code(err))
+	concurrent, err := s.Start(ctx, 12)
+	require.NoError(t, err)
+	type decision struct {
+		group int64
+		err   error
+	}
+	decisions := make(chan decision, 2)
+	for _, id := range []int64{11, 12} {
+		go func() { decisions <- decision{id, s.Approve(ctx, concurrent.UserCode, 1, id)} }()
+	}
+	a, b := <-decisions, <-decisions
+	if a.err != nil {
+		a, b = b, a
+	}
+	require.NoError(t, a.err)
+	require.EqualValues(t, 12, a.group)
+	require.Equal(t, 409, infraerrors.Code(b.err))
+	winner, err := s.Exchange(ctx, concurrent.DeviceCode, false)
+	require.NoError(t, err)
+	require.Equal(t, a.group, winner.GroupID)
 }

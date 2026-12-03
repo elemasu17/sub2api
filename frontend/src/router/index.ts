@@ -3,7 +3,7 @@
  * Defines all application routes with lazy loading and navigation guards
  */
 
-import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
+import { createRouter, createWebHistory, parseQuery, type RouteRecordRaw } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
 import { useAdminSettingsStore } from '@/stores/adminSettings'
@@ -759,8 +759,8 @@ const routes: RouteRecordRaw[] = [
  */
 // Strip emailed proofs before the router or its navigation observers see the URL.
 if ([connectPath, verifyPath].includes(window.location.pathname) && (window.location.hash || window.location.search)) {
-  const intents = new URLSearchParams(window.location.search).getAll('intent')
-  captureDeviceFragment(window.location.pathname, window.location.hash, intents.length === 1 ? intents[0] : undefined)
+  const { intent, groups, group } = parseQuery(window.location.search)
+  captureDeviceFragment(window.location.pathname, window.location.hash, intent, groups, group)
   window.history.replaceState(window.history.state, '', window.location.pathname)
 }
 const router = createRouter({
@@ -815,7 +815,7 @@ function isBackendModePublicRouteAllowed(path: string, hasPendingAuthSession: bo
 
 router.beforeEach(async (to, _from, next) => {
   if ([connectPath, verifyPath].includes(to.path) && (to.hash || Object.keys(to.query).length)) {
-    captureDeviceFragment(to.path, to.hash, to.query.intent)
+    captureDeviceFragment(to.path, to.hash, to.query.intent, to.query.groups, to.query.group)
     next({ path: to.path, replace: true, force: true })
     return
   }

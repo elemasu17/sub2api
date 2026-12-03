@@ -70,6 +70,8 @@ sudo python3 restore.py /protected/recovery.tar.gz \
 
 ## 后续发布
 
+将支持 Codex 分组选择的版本退回仅支持组 9 的 `0.2.27-aibj.20` 时，先设置 `CODEX_DEVICE_ENABLED=false` 并重启生效。保持设备配对关闭，直到数据库中所有 `acknowledged=false AND expires_at>now()` 的会话均已过期（设备会话原始有效期为 15 分钟），再在旧版开启。这样原先选择组 11 或 12 的未完成会话不会被旧程序按组 9 处理。尚未 ACK 的临时 Key 随会话到期，下一次 start 按批清理。已 ACK 的 Key 保留原有分组。保留新增的会话列及生产备份。
+
 `deploy.py` 要求干净源码构建的包与独立提供的 SHA256，验证架构、版本和逐文件清单。它将文件安装到新版本目录，停止应用、生成维护窗口备份、切换 current、启动并检查公开版本接口。
 
 ```sh
