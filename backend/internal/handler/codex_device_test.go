@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,6 +10,32 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
+
+func TestCodexApprovalGroupInput(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		id   int64
+	}{
+		{`{"user_code":"code"}`, 9},
+		{`{"group_id":12,"user_code":"code"}`, 12},
+		{`{"user_code":"code","group_id":11}`, 11},
+		{`{"user_code":"code","group_id":9}`, 9},
+	} {
+		code, group, err := readCodexApproval(json.NewDecoder(strings.NewReader(tc.body)))
+		require.NoError(t, err)
+		require.Equal(t, "code", code)
+		require.Equal(t, tc.id, group)
+	}
+	for _, body := range []string{
+		`{}`, `{"group_id":12}`, `{"user_code":""}`, `{"user_code":"a","group_id":null}`,
+		`{"user_code":"a","group_id":"12"}`, `{"user_code":"a","group_id":12.1}`,
+		`{"user_code":"a","group_id":9,"group_id":12}`, `{"user_code":"a","user_code":"b"}`,
+		`{"user_code":"a","Group_ID":11}`, `{"user_code":"a"} {}`,
+	} {
+		_, _, err := readCodexApproval(json.NewDecoder(strings.NewReader(body)))
+		require.Error(t, err)
+	}
+}
 
 func TestCodexDeviceDisabledAndRequiresUser(t *testing.T) {
 	h := &CodexDeviceHandler{}
