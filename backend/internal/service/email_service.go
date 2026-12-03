@@ -326,6 +326,10 @@ func (s *EmailService) GenerateVerifyCode() (string, error) {
 
 // SendVerifyCode 发送验证码邮件
 func (s *EmailService) SendVerifyCode(ctx context.Context, email, siteName string, locale ...string) error {
+	return s.sendVerifyCode(ctx, email, siteName, nil, firstEmailLocale(locale))
+}
+
+func (s *EmailService) sendVerifyCode(ctx context.Context, email, siteName string, link *CodexMailLink, locale string) error {
 	// 检查是否在冷却期内
 	existing, err := s.cache.GetVerificationCode(ctx, email)
 	if err == nil && existing != nil {
@@ -351,10 +355,15 @@ func (s *EmailService) SendVerifyCode(ctx context.Context, email, siteName strin
 		return fmt.Errorf("save verify code: %w", err)
 	}
 
+	if link != nil {
+		// Keep the verification secret out of tracking, template previews and
+		// dispatch metadata. The same registration verifier consumes the code.
+		return s.SendEmail(ctx, email, fmt.Sprintf("[%s] Codex 邮箱验证", siteName), link.body(email, code))
+	}
 	if s.notificationEmailService != nil {
 		err := s.notificationEmailService.Send(ctx, NotificationEmailSendInput{
 			Event:          NotificationEmailEventAuthVerifyCode,
-			Locale:         firstEmailLocale(locale),
+			Locale:         locale,
 			RecipientEmail: email,
 			RecipientName:  emailRecipientName(email),
 			Variables: map[string]string{

@@ -155,6 +155,12 @@ func TestPasskeyLoginAuditUsesCanonicalLoginActionAndOmitsCredentialBody(t *test
 func TestPausedCodexImportOmitsCredentialAuditBody(t *testing.T) {
 	testCodexImportOmitsCredentialAuditBody(t, "/api/v1/admin/accounts/import/codex-session/paused")
 }
+
+func TestCodexDeviceAuditSuppressesPairingSecrets(t *testing.T) {
+	for _, route := range []string{"/api/v1/codex-device/approve", "/api/v1/auth/codex-device/ack", "/api/v1/auth/send-verify-code", "/api/v1/auth/register"} {
+		testCodexImportOmitsCredentialAuditBody(t, route)
+	}
+}
 func TestUnscheduledCodexImportOmitsCredentialAuditBody(t *testing.T) {
 	testCodexImportOmitsCredentialAuditBody(t, "/api/v1/admin/accounts/import/codex-session/unscheduled")
 }

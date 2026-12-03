@@ -1,0 +1,17 @@
+export default {
+  title: 'Connect Codex',
+  terms: 'Only approve a device where you started the installer yourself. It will receive a personal API key for group 9. Requests from this device can use your balance.',
+  account: 'Account: {email}',
+  confirmCode: 'Enter the last four characters shown in your installer',
+  approve: 'Authorize this device',
+  done: 'Device authorized. Return to the installer to finish setup.',
+  invalid: 'This request expired or the signed-in account changed. Start again from your installer.',
+  failed: 'Could not authorize the device. Check that you are signed in and the installer is still waiting.',
+  forbidden: 'This account cannot use the requested group. Check your group access before trying again.',
+  mailTitle: 'Confirm registration email',
+  mailConfirm: 'Return the email verification code for {email} to the registration tab on this device?',
+  mailAction: 'Send code to my registration tab',
+  mailDone: 'Your registration tab received the code. Return there to finish creating your account.',
+  mailFallback: 'Return to the original registration tab and enter the six-digit code from the email.',
+  verifyHint: 'Keep this tab open. Open the link in your email in this browser and confirm it to fill in the code.',
+}

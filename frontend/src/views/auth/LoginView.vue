@@ -201,7 +201,7 @@
       <p class="text-gray-500 dark:text-dark-400">
         {{ t('auth.dontHaveAccount') }}
         <router-link
-          to="/register"
+          :to="router.currentRoute.value.query.redirect === '/codex/connect' ? { path: '/register', query: { redirect: '/codex/connect' } } : '/register'"
           class="font-medium text-primary-600 transition-colors hover:text-primary-500 dark:text-primary-400 dark:hover:text-primary-300"
         >
           {{ t('auth.signUp') }}

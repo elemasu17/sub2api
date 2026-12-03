@@ -4,6 +4,7 @@
  */
 
 import { defineStore } from 'pinia'
+import { clearDeviceIntent } from '@/utils/codexDevice'
 import { ref, computed, readonly } from 'vue'
 import { authAPI, isTotp2FARequired, passkeyAPI, type LoginResponse } from '@/api'
 import type {
@@ -414,6 +415,7 @@ export const useAuthStore = defineStore('auth', () => {
    * Clears all authentication state and persisted data
    */
   async function logout(): Promise<void> {
+    clearDeviceIntent()
     try {
       // Call API logout (revokes refresh token on server)
       await authAPI.logout()

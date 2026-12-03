@@ -61,10 +61,12 @@ type RegisterRequest struct {
 
 // SendVerifyCodeRequest 发送验证码请求
 type SendVerifyCodeRequest struct {
-	Email                 string `json:"email" binding:"required,email"`
-	TurnstileToken        string `json:"turnstile_token"`
-	TencentCaptchaTicket  string `json:"tencent_captcha_ticket"`
-	TencentCaptchaRandstr string `json:"tencent_captcha_randstr"`
+	CodexUserCode            string `json:"codex_user_code"`
+	CodexRegistrationBinding string `json:"codex_registration_binding"`
+	Email                    string `json:"email" binding:"required,email"`
+	TurnstileToken           string `json:"turnstile_token"`
+	TencentCaptchaTicket     string `json:"tencent_captcha_ticket"`
+	TencentCaptchaRandstr    string `json:"tencent_captcha_randstr"`
 }
 
 // SendVerifyCodeResponse 发送验证码响应
@@ -222,7 +224,27 @@ func (h *AuthHandler) SendVerifyCode(c *gin.Context) {
 		return
 	}
 
-	result, err := h.authService.SendVerifyCodeAsync(c.Request.Context(), req.Email, c.GetHeader("Accept-Language"))
+	var link *service.CodexMailLink
+	if req.CodexUserCode != "" || req.CodexRegistrationBinding != "" {
+		if !CodexDeviceEnabled(c) {
+			return
+		}
+		if !h.authService.IsEmailVerifyEnabled(c.Request.Context()) {
+			response.BadRequest(c, "Email verification is disabled")
+			return
+		}
+		if err := service.ValidateCodexMailSession(c.Request.Context(), h.authService.EntClient(), req.CodexUserCode, req.CodexRegistrationBinding); err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		var err error
+		link, err = service.NewCodexMailLink(h.cfg.Server.FrontendURL, req.CodexUserCode, req.CodexRegistrationBinding)
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+	}
+	result, err := h.authService.SendVerifyCodeWithLink(c.Request.Context(), req.Email, link, c.GetHeader("Accept-Language"))
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

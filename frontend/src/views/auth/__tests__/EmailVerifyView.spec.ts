@@ -2,6 +2,9 @@ import { defineComponent, h } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import EmailVerifyView from '@/views/auth/EmailVerifyView.vue'
+import { captureDeviceFragment, connectPath } from '@/utils/codexDevice'
+import { webcrypto } from 'node:crypto'
+import { BroadcastChannel } from 'node:worker_threads'
 
 const {
   pushMock,
@@ -133,6 +136,34 @@ describe('EmailVerifyView', () => {
     sendVerifyCodeMock.mockResolvedValue({ countdown: 60 })
     sendPendingOAuthVerifyCodeMock.mockResolvedValue({ countdown: 60 })
     setTokenMock.mockResolvedValue({})
+  })
+
+  it('requests a bound device link and returns to consent only on explicit registration', async () => {
+    const code = 'ABCD-EFGH-2345'
+    vi.stubGlobal('crypto', webcrypto)
+    vi.stubGlobal('BroadcastChannel', BroadcastChannel)
+    captureDeviceFragment(connectPath, '#' + code)
+    sessionStorage.setItem('register_data', JSON.stringify({
+      email: 'sample@example.test', password: 'mock-password', codex_user_code: code,
+    }))
+    const view = mount(EmailVerifyView, { global: { stubs: {
+      AuthLayout: { template: '<section><slot/></section>' }, Icon: true, TurnstileWidget: true
+    } } })
+    try {
+      await vi.waitFor(() => expect(sendVerifyCodeMock).toHaveBeenCalledWith(expect.objectContaining({
+        codex_user_code: code, codex_registration_binding: expect.stringMatching(/^[0-9a-f]{64}$/)
+      })))
+      expect(registerMock).not.toHaveBeenCalled()
+      await view.get('#code').setValue('123456')
+      await view.get('form').trigger('submit')
+      await flushPromises()
+      expect(registerMock).toHaveBeenCalledWith(expect.objectContaining({ verify_code: '123456' }))
+      expect(pushMock).toHaveBeenCalledWith(connectPath)
+      expect(sessionStorage.getItem('register_data')).toBeNull()
+    } finally {
+      view.unmount()
+      vi.unstubAllGlobals()
+    }
   })
 
   it('acquires a fresh Tencent proof for each resend action', async () => {
