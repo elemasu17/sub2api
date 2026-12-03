@@ -8,7 +8,13 @@ const bindingPattern = /^[a-f0-9]{64}$/
 const storageKey = 'codex.device.intent.v1'
 const ttl = 15 * 60 * 1000
 
-type Intent = { code: string; expires: number; account?: number }
+export const deviceGroups = [
+  { id: 12, label: 'codexConnect.stable020' },
+  { id: 11, label: 'codexConnect.stable015' },
+  { id: 9, label: 'codexConnect.discount010' }
+] as const
+type GroupID = (typeof deviceGroups)[number]['id']
+type Intent = { code: string; expires: number; account?: number; groupChoice: boolean; group: GroupID }
 type MailProof = { email: string; userCode: string; otp: string; binding: string }
 let mailProof: MailProof | null = null
 let formIntent: 'login' | 'register' | null = null
@@ -20,7 +26,11 @@ export function clearDeviceIntent() {
 export function deviceIntent(): Intent | null {
   try {
     const value = JSON.parse(sessionStorage.getItem(storageKey) || 'null')
-    if (value && codePattern.test(value.code) && Number.isSafeInteger(value.expires) && value.expires > Date.now()) return value
+    if (value && codePattern.test(value.code) && Number.isSafeInteger(value.expires) && value.expires > Date.now()) {
+      const groupChoice = value.groupChoice === true
+      const group = groupChoice ? deviceGroups.find(option => option.id === value.group)?.id ?? 12 : 9
+      return { code: value.code, expires: value.expires, account: value.account, groupChoice, group }
+    }
   } catch { /* Invalid or unavailable tab state. */ }
   clearDeviceIntent()
   return null
@@ -37,14 +47,22 @@ export function bindDeviceAccount(account: number) {
   return true
 }
 
-export function captureDeviceFragment(path: string, hash: string, form?: unknown) {
+export function selectDeviceGroup(code: string, group: GroupID) {
+  const intent = deviceIntent()
+  if (intent?.code !== code || !intent.groupChoice || !deviceGroups.some(option => option.id === group)) return false
+  sessionStorage.setItem(storageKey, JSON.stringify({ ...intent, group }))
+  return true
+}
+
+export function captureDeviceFragment(path: string, hash: string, form?: unknown, groups?: unknown) {
   deviceLinkRevision.value++
   formIntent = null
   if (path === connectPath) {
     const code = hash.slice(1)
     clearDeviceIntent()
     if (codePattern.test(code)) {
-      sessionStorage.setItem(storageKey, JSON.stringify({ code, expires: Date.now() + ttl }))
+      const groupChoice = groups === '1'
+      sessionStorage.setItem(storageKey, JSON.stringify({ code, expires: Date.now() + ttl, groupChoice, group: groupChoice ? 12 : 9 }))
       if (form === 'login' || form === 'register') formIntent = form
     }
   } else if (path === verifyPath) {

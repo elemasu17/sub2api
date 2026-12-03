@@ -1,6 +1,11 @@
 export default {
   title: 'Connect Codex',
-  terms: 'Only approve a device where you started the installer yourself. It will receive a personal API key for group 9. Requests from this device can use your balance.',
+  terms: 'Only approve a device where you started the installer yourself. It will receive a personal API key for the selected group. Requests from this device can use your balance.',
+  groupLabel: 'API key group',
+  stable020: 'Stable 020 (recommended)',
+  stable015: 'Stable 015 (balanced)',
+  discount010: 'Discount 010 (may sell out)',
+  legacyGroup: 'This installer uses Discount 010, which may sell out. Use the latest installer to choose another group.',
   account: 'Account: {email}',
   confirmCode: 'Enter the last four characters shown in your installer',
   approve: 'Authorize this device',

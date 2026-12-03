@@ -3,7 +3,7 @@ import { BroadcastChannel } from 'node:worker_threads'
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import {
   bindDeviceAccount, captureDeviceFragment, connectPath, deliverMailCode, deviceIntent,
-  receiveMailCode, takeDeviceForm, takeMailProof, verifyPath
+  receiveMailCode, selectDeviceGroup, takeDeviceForm, takeMailProof, verifyPath
 } from '../codexDevice'
 
 const code = 'ABCD-EFGH-2345'
@@ -20,6 +20,23 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
 
 describe('device registration exchange', () => {
+  it('selects groups only for the exact new installer marker and resets on a new link', () => {
+    for (const marker of [undefined, '12', 'true', ['1', '1']]) {
+      captureDeviceFragment(connectPath, '#' + code, 'register', marker)
+      expect(deviceIntent()).toMatchObject({ group: 9, groupChoice: false })
+      expect(selectDeviceGroup(code, 12)).toBe(false)
+    }
+    captureDeviceFragment(connectPath, '#' + code, 'login', '1')
+    expect(takeDeviceForm(false)).toBe('login')
+    expect(deviceIntent()).toMatchObject({ group: 12, groupChoice: true })
+    expect(selectDeviceGroup(code, 11)).toBe(true)
+    captureDeviceFragment(verifyPath, '#invalid')
+    expect(bindDeviceAccount(7)).toBe(true)
+    expect(deviceIntent()).toMatchObject({ group: 11, groupChoice: true, account: 7 })
+    captureDeviceFragment(connectPath, '#WXYZ-ABCD-5672', 'register', '1')
+    expect(selectDeviceGroup(code, 9)).toBe(false)
+    expect(deviceIntent()?.group).toBe(12)
+  })
   it('opens the chosen form once for a signed-out device holder', () => {
     for (const form of ['login', 'register']) {
       captureDeviceFragment(connectPath, '#' + code, form)
