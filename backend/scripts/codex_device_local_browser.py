@@ -156,7 +156,10 @@ def run(page, context):
     page.locator("#email").fill(email_address)
     page.locator("#password").fill(password)
     page.locator("#confirmPassword").fill(password)
-    page.locator('form button[type="submit"]').click()
+    with page.expect_response(lambda res: res.url.endswith("/auth/send-verify-code")) as sent:
+        page.locator('form button[type="submit"]').click()
+    verify_response = sent.value
+    assert verify_response.ok, (verify_response.status, verify_response.json().get("reason"))
     page.locator("#code").wait_for()
     message = MAIL.get(timeout=15)
     assert message["To"].addresses[0].addr_spec == email_address
@@ -198,6 +201,27 @@ def run(page, context):
     assert other_key["api_key"] != key["api_key"]
     assert post("auth/codex-device/ack", second) == {"status":"active"}
     print("PASS existing account: independent device authorization and distinct group-9 key")
+    signed_out = context.browser.new_context(ignore_https_errors=True, locale="en-US")
+    signed_out.route("**/*", lambda r: r.continue_() if urllib.parse.urlsplit(r.request.url).hostname == "localhost" else r.abort())
+    try:
+        login = signed_out.new_page()
+        login_pair = post("auth/codex-device/start", {})
+        login.goto(SITE + "/codex/connect?intent=login#" + login_pair["user_code"])
+        login.wait_for_url(lambda url: urllib.parse.urlsplit(url).path == "/login")
+        login.locator("#email").fill(email_address)
+        login.locator("#password").fill(password)
+        login.locator('form button[type="submit"]').click()
+        login.wait_for_url("**/codex/connect")
+        token_args = {"device_code":login_pair["device_code"]}
+        assert post("auth/codex-device/token", token_args) == {"status": "pending"}
+        login.locator("section form input").fill(login_pair["user_code"][-4:])
+        login.locator("section form button").click()
+        login.locator('section [role="status"]').wait_for()
+        assert post("auth/codex-device/token", token_args)["group_id"] == 9
+        assert post("auth/codex-device/ack", token_args)["status"] == "active"
+        print("PASS signed-out existing account: login choice, authentication, explicit device consent and acknowledgement")
+    finally:
+        signed_out.close()
 
 
 if __name__ == "__main__":
