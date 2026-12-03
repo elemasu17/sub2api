@@ -3,7 +3,7 @@ import { BroadcastChannel } from 'node:worker_threads'
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import {
   bindDeviceAccount, captureDeviceFragment, connectPath, deliverMailCode, deviceIntent,
-  receiveMailCode, selectDeviceGroup, takeDeviceForm, takeMailProof, verifyPath
+  receiveMailCode, takeDeviceForm, takeMailProof, verifyPath
 } from '../codexDevice'
 
 const code = 'ABCD-EFGH-2345'
@@ -20,21 +20,19 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
 
 describe('device registration exchange', () => {
-  it('selects groups only for the exact new installer marker and resets on a new link', () => {
-    for (const marker of [undefined, '12', 'true', ['1', '1']]) {
-      captureDeviceFragment(connectPath, '#' + code, 'register', marker)
-      expect(deviceIntent()).toMatchObject({ group: 9, groupChoice: false })
-      expect(selectDeviceGroup(code, 12)).toBe(false)
+  it('requires a single allowed installer group and keeps it across email verification', () => {
+    expect(deviceIntent()?.group).toBe(9)
+    for (const [marker, group] of [['1', undefined], ['1', ['11', '12']], ['1', '012'], [undefined, '12'], [['1', '1'], '12']]) {
+      captureDeviceFragment(connectPath, '#' + code, 'register', marker, group)
+      expect(deviceIntent()).toBeNull()
+      expect(takeDeviceForm(false)).toBeNull()
     }
-    captureDeviceFragment(connectPath, '#' + code, 'login', '1')
+    captureDeviceFragment(connectPath, '#' + code, 'login', '1', '11')
     expect(takeDeviceForm(false)).toBe('login')
-    expect(deviceIntent()).toMatchObject({ group: 12, groupChoice: true })
-    expect(selectDeviceGroup(code, 11)).toBe(true)
     captureDeviceFragment(verifyPath, '#invalid')
     expect(bindDeviceAccount(7)).toBe(true)
-    expect(deviceIntent()).toMatchObject({ group: 11, groupChoice: true, account: 7 })
-    captureDeviceFragment(connectPath, '#WXYZ-ABCD-5672', 'register', '1')
-    expect(selectDeviceGroup(code, 9)).toBe(false)
+    expect(deviceIntent()).toMatchObject({ group: 11, account: 7 })
+    captureDeviceFragment(connectPath, '#WXYZ-ABCD-5672', 'register', '1', '12')
     expect(deviceIntent()?.group).toBe(12)
   })
   it('opens the chosen form once for a signed-out device holder', () => {

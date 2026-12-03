@@ -47,18 +47,18 @@ describe('browser device confirmation', () => {
   })
 
   it.each(['login', 'register'])('retains the selection after %s and retries the same group', async form => {
-    captureDeviceFragment(connectPath, '#' + code, undefined, '1')
+    captureDeviceFragment(connectPath, '#' + code, undefined, '1', '11')
     session.signedIn = false
     const initial = mount(CodexConnectView, { global: { stubs: { RouterLink: RouterLinkStub } } })
-    expect(initial.get('input[type="radio"]:checked').attributes('value')).toBe('12')
+    expect(initial.get('dd').text()).toBe('codexConnect.stable015')
+    expect(initial.find('input[type="radio"]').exists()).toBe(false)
     expect(initial.findAllComponents(RouterLinkStub).some(link =>
       link.props('to')?.path === '/' + form && link.props('to')?.query.redirect === connectPath
     )).toBe(true)
-    await initial.get('input[value="11"]').setValue()
     initial.unmount()
     session.signedIn = true
     const returned = mount(CodexConnectView)
-    expect(returned.get('input[type="radio"]:checked').attributes('value')).toBe('11')
+    expect(returned.get('dd').text()).toBe('codexConnect.stable015')
     await returned.get('input[maxlength="4"]').setValue('2345')
     fetchMock.mockResolvedValueOnce({ ok: false, status: 403 })
     await returned.get('form').trigger('submit')
@@ -72,14 +72,23 @@ describe('browser device confirmation', () => {
   })
 
   it.each([12, 9])('submits group %i for a current installer', async id => {
-    captureDeviceFragment(connectPath, '#' + code, undefined, '1')
+    captureDeviceFragment(connectPath, '#' + code, undefined, '1', String(id))
     const view = mount(CodexConnectView)
-    if (id !== 12) await view.get('input[value="' + id + '"]').setValue()
+    expect(view.get('dd').text()).toBe(id === 12 ? 'codexConnect.stable020' : 'codexConnect.discount010')
     await view.get('input[maxlength="4"]').setValue('2345')
     fetchMock.mockResolvedValueOnce({ ok: true, json: () => ({ code: 0 }) })
     await view.get('form').trigger('submit')
     await flushPromises()
     expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ user_code: code, group_id: id })
+    view.unmount()
+  })
+
+  it('shows a restart message and prevents approval of an incomplete installer link', () => {
+    captureDeviceFragment(connectPath, '#' + code, undefined, '1')
+    const view = mount(CodexConnectView)
+    expect(view.get('[role=alert]').text()).toBe('codexConnect.invalid')
+    expect(view.find('form').exists()).toBe(false)
+    expect(fetchMock).not.toHaveBeenCalled()
     view.unmount()
   })
 
