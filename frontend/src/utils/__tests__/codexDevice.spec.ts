@@ -3,7 +3,7 @@ import { BroadcastChannel } from 'node:worker_threads'
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import {
   bindDeviceAccount, captureDeviceFragment, connectPath, deliverMailCode, deviceIntent,
-  receiveMailCode, takeMailProof, verifyPath
+  receiveMailCode, takeDeviceForm, takeMailProof, verifyPath
 } from '../codexDevice'
 
 const code = 'ABCD-EFGH-2345'
@@ -20,6 +20,19 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
 
 describe('device registration exchange', () => {
+  it('opens the chosen form once for a signed-out device holder', () => {
+    for (const form of ['login', 'register']) {
+      captureDeviceFragment(connectPath, '#' + code, form)
+      expect(takeDeviceForm(false)).toBe(form)
+      expect(takeDeviceForm(false)).toBeNull()
+      captureDeviceFragment(connectPath, '#' + code, form)
+      expect(takeDeviceForm(true)).toBeNull()
+    }
+    captureDeviceFragment(connectPath, '#invalid', 'register')
+    expect(takeDeviceForm(false)).toBeNull()
+    captureDeviceFragment(connectPath, '#' + code, 'https://example.test')
+    expect(takeDeviceForm(false)).toBeNull()
+  })
   it('expires after 15 minutes and invalidates a prior account binding', () => {
     vi.useFakeTimers()
     expect(bindDeviceAccount(7)).toBe(true)

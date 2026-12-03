@@ -13,7 +13,7 @@ import { useRoutePrefetch } from '@/composables/useRoutePrefetch'
 import { getSetupStatus } from '@/api/setup'
 import { resolveCompletedSetupRedirectPath } from './setupRedirect'
 import { resolveRouteDocumentTitle } from './title'
-import { captureDeviceFragment, connectPath, verifyPath } from '@/utils/codexDevice'
+import { captureDeviceFragment, connectPath, takeDeviceForm, verifyPath } from '@/utils/codexDevice'
 
 /**
  * Route definitions with lazy loading
@@ -759,7 +759,8 @@ const routes: RouteRecordRaw[] = [
  */
 // Strip emailed proofs before the router or its navigation observers see the URL.
 if ([connectPath, verifyPath].includes(window.location.pathname) && (window.location.hash || window.location.search)) {
-  captureDeviceFragment(window.location.pathname, window.location.hash)
+  const intents = new URLSearchParams(window.location.search).getAll('intent')
+  captureDeviceFragment(window.location.pathname, window.location.hash, intents.length === 1 ? intents[0] : undefined)
   window.history.replaceState(window.history.state, '', window.location.pathname)
 }
 const router = createRouter({
@@ -814,7 +815,7 @@ function isBackendModePublicRouteAllowed(path: string, hasPendingAuthSession: bo
 
 router.beforeEach(async (to, _from, next) => {
   if ([connectPath, verifyPath].includes(to.path) && (to.hash || Object.keys(to.query).length)) {
-    captureDeviceFragment(to.path, to.hash)
+    captureDeviceFragment(to.path, to.hash, to.query.intent)
     next({ path: to.path, replace: true, force: true })
     return
   }
@@ -827,6 +828,13 @@ router.beforeEach(async (to, _from, next) => {
   if (!authInitialized) {
     authStore.checkAuth()
     authInitialized = true
+  }
+  if (to.path === connectPath) {
+    const form = takeDeviceForm(authStore.isAuthenticated)
+    if (form) {
+      next({ path: '/' + form, query: { redirect: connectPath }, replace: true })
+      return
+    }
   }
 
   // Set page title

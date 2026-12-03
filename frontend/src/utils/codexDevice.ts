@@ -11,6 +11,7 @@ const ttl = 15 * 60 * 1000
 type Intent = { code: string; expires: number; account?: number }
 type MailProof = { email: string; userCode: string; otp: string; binding: string }
 let mailProof: MailProof | null = null
+let formIntent: 'login' | 'register' | null = null
 
 export function clearDeviceIntent() {
   sessionStorage.removeItem(storageKey)
@@ -36,12 +37,16 @@ export function bindDeviceAccount(account: number) {
   return true
 }
 
-export function captureDeviceFragment(path: string, hash: string) {
+export function captureDeviceFragment(path: string, hash: string, form?: unknown) {
   deviceLinkRevision.value++
+  formIntent = null
   if (path === connectPath) {
     const code = hash.slice(1)
     clearDeviceIntent()
-    if (codePattern.test(code)) sessionStorage.setItem(storageKey, JSON.stringify({ code, expires: Date.now() + ttl }))
+    if (codePattern.test(code)) {
+      sessionStorage.setItem(storageKey, JSON.stringify({ code, expires: Date.now() + ttl }))
+      if (form === 'login' || form === 'register') formIntent = form
+    }
   } else if (path === verifyPath) {
     mailProof = null
     if (hash.length > 1200) return
@@ -54,6 +59,12 @@ export function captureDeviceFragment(path: string, hash: string) {
     if (email.length <= 254 && /^[^\s@]+@[^\s@]+$/.test(email) && codePattern.test(userCode) &&
         /^\d{6}$/.test(otp) && bindingPattern.test(binding)) mailProof = { email, userCode, otp, binding }
   }
+}
+
+export function takeDeviceForm(isAuthenticated: boolean) {
+  const selected = formIntent
+  formIntent = null
+  return isAuthenticated ? null : selected
 }
 
 export function takeMailProof() {

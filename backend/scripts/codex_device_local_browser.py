@@ -150,8 +150,9 @@ def run(page, context):
     device = {"device_code": d["device_code"]}
     poll = lambda: post("auth/codex-device/token", device)
     assert poll() == {"status": "pending"}
-    page.goto(SITE + "/codex/connect#" + d["user_code"])
-    page.locator('a[href^="/register"]').click()
+    page.goto(SITE + "/codex/connect?intent=register#" + d["user_code"])
+    page.wait_for_url(lambda url: urllib.parse.urlsplit(url).path == "/register")
+    assert urllib.parse.parse_qs(urllib.parse.urlsplit(page.url).query) == {"redirect": ["/codex/connect"]}
     page.locator("#email").fill(email_address)
     page.locator("#password").fill(password)
     page.locator("#confirmPassword").fill(password)
@@ -187,7 +188,7 @@ def run(page, context):
     print("PASS new account: email link, explicit same-browser transfer, registration, consent, repeat delivery and acknowledgement")
     fresh = post("auth/codex-device/start", {})
     page = context.new_page()
-    page.goto(SITE + "/codex/connect#" + fresh["user_code"])
+    page.goto(SITE + "/codex/connect?intent=login#" + fresh["user_code"])
     form = page.locator("section form")
     form.locator("input").fill(fresh["user_code"][-4:])
     form.locator("button").click()
