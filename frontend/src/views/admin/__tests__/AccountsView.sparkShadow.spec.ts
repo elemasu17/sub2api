@@ -294,8 +294,9 @@ describe('admin AccountsView — 账号行展示', () => {
     const wrapper = mountViewWithRow()
     await flushPromises()
 
-    // 1. email 单元格通过 OR 兜底渲染 parent_email
-    expect(wrapper.text()).toContain('parent@example.com')
+    const tooltip = wrapper.get('[title="pa***@example.com · chatgpt-abc123"]')
+    expect(tooltip.text()).toBe('pa***@example.com')
+    expect(wrapper.html()).not.toContain('parent@example.com')
 
     // 2. PlatformTypeBadge 收到 parent_plan_type 和 parent_privacy_mode
     const badge = wrapper.findComponent(PlatformTypeBadge)
@@ -304,6 +305,32 @@ describe('admin AccountsView — 账号行展示', () => {
     expect(badge.props('privacyMode')).toBe('false')
     expect(badge.props('subscriptionExpiresAt')).toBe('2027-01-01T00:00:00Z')
 
+    wrapper.unmount()
+  })
+
+  it('masks email addresses in account names, email labels and titles', async () => {
+    listAccounts.mockResolvedValue({
+      items: [
+        { id: 101, name: 'hidden@example.com (Copy)', platform: 'openai', type: 'oauth', extra: { email_address: 'original@example.net' } },
+        { id: 102, name: 'a@example.org', platform: 'openai', type: 'apikey', credentials: { email: 'a@example.org', base_url: 'https://relay.example.com' } },
+        { id: 103, name: 'ordinary-account', platform: 'openai', type: 'oauth', extra: { email: 'invalid-private-value' } },
+      ],
+      total: 3,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    const wrapper = mountViewWithRow()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('hi***@example.com (Copy)')
+    expect(wrapper.get('[title="or***@example.net"]').text()).toBe('or***@example.net')
+    expect(wrapper.get('a').text()).toBe('a***@example.org')
+    expect(wrapper.get('[title="a***@example.org"]').text()).toBe('a***@example.org')
+    expect(wrapper.text()).toContain('ordinary-account')
+    for (const raw of ['hidden@example.com', 'original@example.net', 'a@example.org', 'invalid-private-value']) {
+      expect(wrapper.html()).not.toContain(raw)
+    }
     wrapper.unmount()
   })
 
