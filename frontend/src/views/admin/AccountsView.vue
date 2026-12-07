@@ -238,11 +238,11 @@
                       rel="noopener noreferrer"
                       class="border-b border-dotted border-gray-300 font-medium text-gray-900 dark:border-dark-600 dark:text-white"
                     >
-                      {{ value }}
+                      {{ maskEmailsInAccountName(value) }}
                     </a>
                   </template>
                 </HelpTooltip>
-                <span v-else class="font-medium text-gray-900 dark:text-white">{{ value }}</span>
+                <span v-else class="font-medium text-gray-900 dark:text-white">{{ maskEmailsInAccountName(value) }}</span>
                 <button
                   v-if="row.type === 'apikey' || (row.platform === 'antigravity' && row.type === 'upstream')"
                   type="button"
@@ -1796,10 +1796,23 @@ function getAntigravityTierLabel(row: any): string | null {
   }
 }
 
+function maskAccountEmail(localPart: string, domain: string): string {
+  return `${Array.from(localPart).slice(0, 2).join('')}***@${domain}`
+}
+
+function maskEmailsInAccountName(name: string): string {
+  return name.replace(/[^\s@()<>,:;"\[\]]+@(?:[\p{L}\p{N}-]+\.)+[\p{L}\p{N}-]+/gu, (email) => {
+    const atIndex = email.indexOf('@')
+    return maskAccountEmail(email.slice(0, atIndex), email.slice(atIndex + 1))
+  })
+}
+
 // 账号显示邮箱:优先账号自身(extra/credentials),影子账号回退母账号 parent_email。
 // 供名称单元格 v-if/标题/文本三处共用,避免同一回退链在模板里重复三次。
 function accountDisplayEmail(row: any): string {
-  return row.extra?.email_address || row.extra?.email || row.credentials?.email || row.parent_email || ''
+  const email = firstNonBlankString(row.extra?.email_address, row.extra?.email, row.credentials?.email, row.parent_email)
+  const match = email?.trim().match(/^([^\s@]+)@([^\s@]+)$/u)
+  return match ? maskAccountEmail(match[1], match[2]) : ''
 }
 
 function accountHomepageUrl(row: Account): string {
