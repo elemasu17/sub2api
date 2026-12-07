@@ -21,6 +21,10 @@ func (s *OpenAIGatewayService) doOpenAIUpstream(request *http.Request, proxyURL 
 			return response, err
 		}
 	}
+	// Compress the native request after plugins have had a chance to handle it.
+	if err := applyCodexRequestCompression(request, account); err != nil {
+		return nil, err
+	}
 	response, err := s.httpUpstream.Do(request, proxyURL, account.ID, account.Concurrency)
 	if err == nil {
 		saveForwardedWeekly(account, request, response, time.Now())
