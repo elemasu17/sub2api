@@ -34,6 +34,61 @@ func TestScopedAdminAccountDTORedactsSecretsAndForeignGroups(t *testing.T) {
 	}
 }
 
+func TestScopedAdminAccountPassthroughEffective(t *testing.T) {
+	p := adminaccess.Policy{Rules: []adminaccess.Rule{{Permissions: []string{"accounts.read"}, AccountTypes: []string{service.AccountTypeOAuth}, GroupIDs: []int64{7}}}}
+	for _, tc := range []struct {
+		name  string
+		extra map[string]any
+		want  bool
+	}{
+		{"new_true", map[string]any{"openai_passthrough": true}, true},
+		{"new_false", map[string]any{"openai_passthrough": false}, false},
+		{"missing", nil, false},
+		{"legacy_only", map[string]any{"openai_oauth_passthrough": true}, true},
+		{"new_false_overrides_legacy_true", map[string]any{"openai_passthrough": false, "openai_oauth_passthrough": true}, false},
+		{"new_true_overrides_legacy_false", map[string]any{"openai_passthrough": true, "openai_oauth_passthrough": false}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &service.Account{Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth, GroupIDs: []int64{7}, Extra: tc.extra}
+			require.Equal(t, gin.H{"openai_passthrough_effective": tc.want}, scopedAdminAccountDTO(a, p, true)["extra"])
+		})
+	}
+}
+
+func TestScopedAdminAccountPassthroughVisibility(t *testing.T) {
+	const email = "fixture@example.invalid"
+	const updated = "2026-12-01T00:00:00Z"
+	const reset = "2026-12-08T00:00:00Z"
+	existing := gin.H{"email": email, "codex_usage_updated_at": updated, "codex_7d_used_percent": 23, "codex_7d_reset_at": reset}
+	withEffective := gin.H{"email": email, "codex_usage_updated_at": updated, "codex_7d_used_percent": 23, "codex_7d_reset_at": reset, "openai_passthrough_effective": true}
+	for _, tc := range []struct {
+		name      string
+		platform  string
+		detail    bool
+		readGroup int64
+		want      gin.H
+	}{
+		{"detail", service.PlatformOpenAI, true, 7, withEffective},
+		{"list", service.PlatformOpenAI, false, 7, existing},
+		{"no_read", service.PlatformOpenAI, true, 0, existing},
+		{"foreign_read", service.PlatformOpenAI, true, 8, existing},
+		{"non_openai", service.PlatformAnthropic, true, 7, existing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := adminaccess.Policy{Rules: []adminaccess.Rule{{Permissions: []string{"accounts.identity.read", "accounts.usage.read"}, AccountTypes: []string{service.AccountTypeOAuth}, GroupIDs: []int64{7}}}}
+			if tc.readGroup != 0 {
+				p.Rules = append(p.Rules, adminaccess.Rule{Permissions: []string{"accounts.read"}, AccountTypes: []string{service.AccountTypeOAuth}, GroupIDs: []int64{tc.readGroup}})
+			}
+			a := &service.Account{Platform: tc.platform, Type: service.AccountTypeOAuth, GroupIDs: []int64{7}, Extra: map[string]any{
+				"email": email, "codex_usage_updated_at": updated, "codex_7d_used_percent": 23, "codex_7d_reset_at": reset,
+				"openai_passthrough": true, "openai_oauth_passthrough": false, "openai_passthrough_model_filter": true,
+				"openai_passthrough_effective": false, "unrelated_field": "fixture",
+			}}
+			require.Equal(t, tc.want, scopedAdminAccountDTO(a, p, tc.detail)["extra"])
+		})
+	}
+}
+
 func TestScopedAdminAccountErrorsAreClassifiedAndRedacted(t *testing.T) {
 	for _, code := range []int{400, 403, 404, 409, 502, 503, 500} {
 		w := httptest.NewRecorder()

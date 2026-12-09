@@ -145,6 +145,14 @@ components needed for authentication, outbox, idempotency and account deletion;
 it does not certify replay of all historical migrations. The native CI and
 release workflows run this check.
 
+## Scoped account detail
+
+For an OpenAI account covered by the key's `accounts.read` permission,
+`GET /api/v1/admin/accounts/:id` includes the boolean
+`extra.openai_passthrough_effective`. This read-only field reports the relay's
+effective passthrough decision, including its handling of the legacy setting.
+The field is available only on the single-account GET.
+
 ## OAuth authorization
 
 Grant global permission `openai.oauth.authorize` for exactly these routes:
