@@ -186,8 +186,13 @@ can incur normal upstream inference usage.
 After an authorized test starts, the response is SSE containing only:
 
 ```text
-data: {"type":"test_complete","success":true}
+data: {"type":"test_complete","success":true,"response_model":"gpt-6-luna"}
 ```
+
+`response_model` is optional. Its absence means that the upstream did not report
+a model or that the reported value did not pass the response validation. When
+present, it is the model value reported by the upstream response, not the model
+requested by the connectivity test.
 
 or:
 

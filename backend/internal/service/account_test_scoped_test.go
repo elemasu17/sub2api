@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -115,6 +116,89 @@ func TestScopedAccountTestRedactsStreamAndDoesNotMutateAccount(t *testing.T) {
 			require.Equal(t, StatusError, account.Status)
 		})
 	}
+}
+
+func TestScopedOpenAIStreamResponseModel(t *testing.T) {
+	tests := []struct {
+		name  string
+		event string
+		model any
+		want  string
+	}{
+		{name: "completed luna", event: "response.completed", model: "gpt-6-luna", want: "gpt-6-luna"},
+		{name: "completed astra", event: "response.completed", model: "gpt-6.2-astra", want: "gpt-6.2-astra"},
+		{name: "done", event: "response.done", model: "gpt-6-luna", want: "gpt-6-luna"},
+		{name: "missing", event: "response.completed", want: ""},
+		{name: "empty", event: "response.completed", model: "", want: ""},
+		{name: "non string", event: "response.completed", model: 42, want: ""},
+		{name: "invalid", event: "response.completed", model: "gpt 6", want: ""},
+		{name: "too long", event: "response.completed", model: strings.Repeat("a", 65), want: ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			response := map[string]any{"type": tc.event}
+			if tc.model != nil {
+				response["response"] = map[string]any{"model": tc.model}
+			}
+			payload, err := json.Marshal(response)
+			require.NoError(t, err)
+			ctx, recorder := newTestContext()
+			ctx.Request = ctx.Request.WithContext(adminaccess.WithPrincipal(ctx.Request.Context(), scopedTestPrincipal()))
+			svc := &AccountTestService{}
+			require.NoError(t, svc.processOpenAIStream(ctx, strings.NewReader("data: "+string(payload)+"\n\n")))
+			var got map[string]any
+			require.NoError(t, json.Unmarshal([]byte(strings.TrimSpace(strings.TrimPrefix(recorder.Body.String(), "data: "))), &got))
+			require.Equal(t, true, got["success"])
+			if tc.want == "" {
+				_, present := got["response_model"]
+				require.False(t, present)
+			} else {
+				require.Equal(t, tc.want, got["response_model"])
+			}
+		})
+	}
+}
+
+func TestScopedOpenAIResponseModelReplyKeys(t *testing.T) {
+	ctx, recorder := newTestContext()
+	ctx.Request = ctx.Request.WithContext(adminaccess.WithPrincipal(ctx.Request.Context(), scopedTestPrincipal()))
+	svc := &AccountTestService{}
+	require.NoError(t, svc.processOpenAIStream(ctx, strings.NewReader(`data: {"type":"response.completed","response":{"model":"gpt-6-luna"}}`+"\n\n")))
+	var got map[string]any
+	require.NoError(t, json.Unmarshal([]byte(strings.TrimSpace(strings.TrimPrefix(recorder.Body.String(), "data: "))), &got))
+	require.Equal(t, map[string]struct{}{"type": {}, "success": {}, "response_model": {}}, keySet(got))
+}
+
+func keySet(values map[string]any) map[string]struct{} {
+	keys := make(map[string]struct{}, len(values))
+	for key := range values {
+		keys[key] = struct{}{}
+	}
+	return keys
+}
+
+func TestScopedOpenAIStreamFailureOmitsResponseModel(t *testing.T) {
+	for _, event := range []string{"response.failed", "error"} {
+		t.Run(event, func(t *testing.T) {
+			ctx, recorder := newTestContext()
+			ctx.Request = ctx.Request.WithContext(adminaccess.WithPrincipal(ctx.Request.Context(), scopedTestPrincipal()))
+			svc := &AccountTestService{}
+			err := svc.processOpenAIStream(ctx, strings.NewReader(`data: {"type":"`+event+`","response":{"model":"gpt-6-luna"}}`+"\n\n"))
+			require.Error(t, err)
+			var got map[string]any
+			require.NoError(t, json.Unmarshal([]byte(strings.TrimSpace(strings.TrimPrefix(recorder.Body.String(), "data: "))), &got))
+			require.Equal(t, "ACCOUNT_TEST_FAILED", got["code"])
+			_, present := got["response_model"]
+			require.False(t, present)
+		})
+	}
+}
+
+func TestOpenAIStreamResponseModelIsIncludedForUnrestrictedSSE(t *testing.T) {
+	ctx, recorder := newTestContext()
+	svc := &AccountTestService{}
+	require.NoError(t, svc.processOpenAIStream(ctx, strings.NewReader(`data: {"type":"response.completed","response":{"model":"GPT-6-LUNA"}}`+"\n\n")))
+	require.Contains(t, recorder.Body.String(), `"response_model":"gpt-6-luna"`)
 }
 
 func TestScopedAccountTestRechecksScopeBeforeUpstream(t *testing.T) {
