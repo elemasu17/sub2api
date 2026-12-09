@@ -27,6 +27,7 @@ func scopedAdminAccountDTO(a *service.Account, p adminaccess.Policy, detail ...b
 		}
 	}
 	result := gin.H{"id": a.ID, "name": a.Name, "notes": a.Notes, "platform": a.Platform, "type": a.Type, "status": a.Status, "schedulable": a.Schedulable, "concurrency": a.Concurrency, "priority": a.Priority, "group_ids": groups, "expires_at": a.ExpiresAt, "rate_limit_reset_at": a.RateLimitResetAt, "overload_until": a.OverloadUntil, "temp_unschedulable_until": a.TempUnschedulableUntil}
+	extra := gin.H{}
 	// 兼容原账户读取结构，仅返回模型映射，凭证及扩展字段继续脱敏。
 	if p.AllowsAccount("accounts.read", resource) {
 		mapping := map[string]string{}
@@ -43,6 +44,10 @@ func scopedAdminAccountDTO(a *service.Account, p adminaccess.Policy, detail ...b
 			}
 		}
 		result["credentials"] = gin.H{"model_mapping": mapping}
+		if len(detail) > 0 && detail[0] && a.IsOpenAI() {
+			extra["openai_passthrough_effective"] = a.IsOpenAIPassthroughEnabled()
+			result["extra"] = extra
+		}
 	}
 	if p.AllowsAccount("accounts.identity.read", resource) {
 		if len(detail) > 0 && detail[0] && p.AllowsAccount("openai.quota.read", resource) {
@@ -61,7 +66,6 @@ func scopedAdminAccountDTO(a *service.Account, p adminaccess.Policy, detail ...b
 		}
 		result["credentials"] = credentials
 		// 保留两处邮箱供调用方检查一致性，禁止回传其他扩展字段。
-		extra := gin.H{}
 		if value, ok := a.Extra["email"].(string); ok {
 			extra["email"] = value
 		}
@@ -69,10 +73,6 @@ func scopedAdminAccountDTO(a *service.Account, p adminaccess.Policy, detail ...b
 		result["created_at"] = a.CreatedAt
 	}
 	if p.AllowsAccount("accounts.usage.read", resource) {
-		extra, _ := result["extra"].(gin.H)
-		if extra == nil {
-			extra = gin.H{}
-		}
 		for _, key := range []string{"codex_usage_updated_at", "codex_7d_used_percent", "codex_7d_reset_at"} {
 			if value, ok := a.Extra[key]; ok {
 				extra[key] = value

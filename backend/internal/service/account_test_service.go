@@ -42,6 +42,7 @@ import (
 // sseDataPrefix matches SSE data lines with optional whitespace after colon.
 // Some upstream APIs return non-standard "data:" without space (should be "data: ").
 var sseDataPrefix = regexp.MustCompile(`^data:\s*`)
+var responseModelPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 
 const (
 	testClaudeAPIURL            = "https://api.anthropic.com/v1/messages?beta=true"
@@ -51,12 +52,13 @@ const (
 
 // TestEvent represents a SSE event for account testing
 type TestEvent struct {
-	Type     string `json:"type"`
-	Text     string `json:"text,omitempty"`
-	Model    string `json:"model,omitempty"`
-	Status   string `json:"status,omitempty"`
-	Code     string `json:"code,omitempty"`
-	ImageURL string `json:"image_url,omitempty"`
+	Type          string `json:"type"`
+	Text          string `json:"text,omitempty"`
+	Model         string `json:"model,omitempty"`
+	ResponseModel string `json:"response_model,omitempty"`
+	Status        string `json:"status,omitempty"`
+	Code          string `json:"code,omitempty"`
+	ImageURL      string `json:"image_url,omitempty"`
 	// AudioURL / VideoURL are data: or https URLs for in-browser media players.
 	AudioURL string `json:"audio_url,omitempty"`
 	VideoURL string `json:"video_url,omitempty"`
@@ -64,6 +66,18 @@ type TestEvent struct {
 	Data     any    `json:"data,omitempty"`
 	Success  bool   `json:"success,omitempty"`
 	Error    string `json:"error,omitempty"`
+}
+
+func sanitizeResponseModel(value any) string {
+	raw, ok := value.(string)
+	if !ok {
+		return ""
+	}
+	normalized := strings.ToLower(raw)
+	if !responseModelPattern.MatchString(normalized) {
+		return ""
+	}
+	return normalized
 }
 
 // AccountTestOptions carries optional media for admin connectivity tests.
@@ -3085,7 +3099,11 @@ func (s *AccountTestService) processOpenAIStream(c *gin.Context, body io.Reader)
 				s.sendEvent(c, TestEvent{Type: "content", Text: delta})
 			}
 		case "response.completed", "response.done":
-			s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
+			responseModel := ""
+			if responseData, ok := data["response"].(map[string]any); ok {
+				responseModel = sanitizeResponseModel(responseData["model"])
+			}
+			s.sendEvent(c, TestEvent{Type: "test_complete", Success: true, ResponseModel: responseModel})
 			return nil
 		case "response.failed":
 			errorMsg := "OpenAI response failed"
@@ -3368,11 +3386,15 @@ func (s *AccountTestService) sendEvent(c *gin.Context, event TestEvent) {
 			return
 		}
 		safe := struct {
-			Type      string `json:"type"`
-			Success   bool   `json:"success"`
-			Code      string `json:"code,omitempty"`
-			ErrorCode string `json:"error_code,omitempty"`
+			Type          string `json:"type"`
+			Success       bool   `json:"success"`
+			Code          string `json:"code,omitempty"`
+			ErrorCode     string `json:"error_code,omitempty"`
+			ResponseModel string `json:"response_model,omitempty"`
 		}{Type: "test_complete", Success: event.Type == "test_complete" && event.Success}
+		if safe.Success {
+			safe.ResponseModel = sanitizeResponseModel(event.ResponseModel)
+		}
 		if !safe.Success {
 			safe.Code = "ACCOUNT_TEST_FAILED"
 			if event.Code == scopedTestCredentialInvalid {

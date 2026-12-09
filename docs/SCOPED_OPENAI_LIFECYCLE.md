@@ -145,6 +145,14 @@ components needed for authentication, outbox, idempotency and account deletion;
 it does not certify replay of all historical migrations. The native CI and
 release workflows run this check.
 
+## Scoped account detail
+
+For an OpenAI account covered by the key's `accounts.read` permission,
+`GET /api/v1/admin/accounts/:id` includes the boolean
+`extra.openai_passthrough_effective`. This read-only field reports the relay's
+effective passthrough decision, including its handling of the legacy setting.
+The field is available only on the single-account GET.
+
 ## OAuth authorization
 
 Grant global permission `openai.oauth.authorize` for exactly these routes:
@@ -186,8 +194,13 @@ can incur normal upstream inference usage.
 After an authorized test starts, the response is SSE containing only:
 
 ```text
-data: {"type":"test_complete","success":true}
+data: {"type":"test_complete","success":true,"response_model":"gpt-6-luna"}
 ```
+
+`response_model` is optional. Its absence means that the upstream did not report
+a model or that the reported value did not pass the response validation. When
+present, it is the model value reported by the upstream response, not the model
+requested by the connectivity test.
 
 or:
 
