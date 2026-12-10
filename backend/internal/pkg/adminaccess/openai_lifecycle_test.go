@@ -12,7 +12,7 @@ func TestScopedOpenAILifecyclePermissionsAreNarrow(t *testing.T) {
 	probe := Policy{Rules: []Rule{{Permissions: []string{"accounts.test"}, GroupIDs: []int64{7}, AccountTypes: []string{"oauth"}, Platforms: []string{"openai"}}}}
 	require.NoError(t, ValidatePolicy(authorize))
 	require.NoError(t, ValidatePolicy(probe))
-	for _, path := range []string{"/openai/generate-auth-url", "/openai/exchange-code"} {
+	for _, path := range []string{"/openai/generate-auth-url", "/openai/exchange-code", "/openai/session-subscription"} {
 		require.True(t, RouteAllowed(authorize, "POST", "/api/v1/admin"+path))
 		require.False(t, RouteAllowed(probe, "POST", "/api/v1/admin"+path))
 		require.False(t, RouteAllowed(Policy{}, "POST", "/api/v1/admin"+path))

@@ -113,3 +113,27 @@ func TestCodexUsageObservationEvidence(t *testing.T) {
 		})
 	}
 }
+
+func TestCodexUsageObservationProPlans(t *testing.T) {
+	for raw, expected := range map[string]string{"prolite": "prolite", "pro": "pro", "promax": "promax", "chatgptpro": "pro", "self_serve_business_prolite": "self_serve_business_prolite"} {
+		t.Run(raw, func(t *testing.T) {
+			a := &service.Account{ID: 17, Platform: "openai", Type: "oauth", Credentials: map[string]any{"access_token": "fixture-access", "chatgpt_account_id": "workspace"}}
+			r := &observationReader{u: &service.OpenAIQuotaUsage{AccountID: "workspace", PlanType: raw}}
+			h := &OpenAIOAuthHandler{adminService: observationAccounts{a: a}, quotaService: r}
+			g := gin.New()
+			g.GET("/accounts/:id/codex-usage-observation", h.CodexUsageObservation)
+			request := httptest.NewRequest("GET", "/accounts/17/codex-usage-observation", nil)
+			request.Header.Set("X-Codex-Observation-Id", "965ae17a-1466-463e-81ce-d18627cf9235")
+			request.Header.Set("X-Codex-Workspace-Binding", workspaceBinding(request.Header.Get("X-Codex-Observation-Id"), 17, "workspace"))
+			w := httptest.NewRecorder()
+			g.ServeHTTP(w, request)
+			require.Equal(t, 200, w.Code)
+			var response struct {
+				Data usageObservation `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+			require.Equal(t, "valid", response.Data.Status)
+			require.Equal(t, expected, *response.Data.Plan)
+		})
+	}
+}

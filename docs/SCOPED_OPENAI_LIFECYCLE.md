@@ -164,6 +164,29 @@ Grant global permission `openai.oauth.authorize` for exactly these routes:
   and the exact `state`. The `data` response uses the existing OpenAI token
   shape (`access_token`, `refresh_token`, `expires_at`, `expires_in`, optional
   `id_token`, identity and plan fields). Encrypt credentials before storage.
+- `POST /api/v1/admin/openai/session-subscription`: after saving the OAuth
+  result, submit only `access_token`, `chatgpt_account_id`, and a canonical v4
+  `observation_id`. Refresh tokens, proxy overrides and unknown fields are
+  rejected. The route reads `/backend-api/wham/usage` with that exact token and
+  workspace before any remote account is created; it does not refresh tokens,
+  mutate accounts, read cached quota, or consume reset credits. The response is
+  `{observation_id, source:"wham_usage", observed_at, workspace_binding,
+  token_status, reason_code, plan_type}`. `workspace_binding` is lowercase hex
+  SHA-256 of `observation_id + "\n" + chatgpt_account_id`. Only an upstream 2xx
+  whose `account_id` matches the requested workspace gives `token_status:valid`.
+  Missing/mismatched workspace is `unknown/workspace_unconfirmed`; a direct
+  upstream 401 is `invalid/upstream_unauthorized`; other failures are
+  `unknown/quota_unavailable`. A valid response can still have `plan_type:null`
+  for an unsupported plan. Credentials, identity fields and raw upstream bodies
+  are never returned or included in request-body audit. Responses use
+  `Cache-Control: private, no-store`.
+
+Both session preflight and the existing bound account usage observation preserve
+`prolite` (Pro 100), `pro` (Pro 200), and `promax` (Pro 500), normalizing the legacy
+`chatgptpro` alias to `pro`. `self_serve_business_prolite` remains the distinct
+Team 5x identifier. Clients must persist the OAuth result before this retryable
+read and must not repeat code exchange when subscription inspection fails. A
+failed/unknown inspection is not evidence of Free or an authorization failure.
 
 Only `http://localhost:1455/auth/callback` and
 `http://127.0.0.1:1455/auth/callback` are accepted for scoped callers. The default
