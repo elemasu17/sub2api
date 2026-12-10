@@ -32,7 +32,7 @@ var definitions = []permissionDefinition{
 	{Permission{"groups.list.read", "读取所选分组基本信息（名称、平台、状态）", "分组", "group"}, []string{"GET /groups", "GET /groups/all", "GET /groups/:id"}},
 	{Permission{"groups.capacity.read", "读取所选分组容量（整个分组，不按账户类型过滤）", "分组", "group"}, []string{"GET /groups/capacity-summary"}},
 	{Permission{"openai.tokens.refresh", "刷新调用方提供的 OpenAI 令牌（返回令牌，可使用所选代理）", "OAuth", "global"}, []string{"POST /openai/refresh-token"}},
-	{Permission{"openai.oauth.authorize", "发起及完成 OpenAI OAuth 授权（返回令牌，仅固定本机回调）", "OAuth", "global"}, []string{"POST /openai/generate-auth-url", "POST /openai/exchange-code"}},
+	{Permission{"openai.oauth.authorize", "发起、完成 OpenAI OAuth 授权及核验会话订阅（仅固定本机回调）", "OAuth", "global"}, []string{"POST /openai/generate-auth-url", "POST /openai/exchange-code", "POST /openai/session-subscription"}},
 	{Permission{"accounts.read", "查看账户（脱敏）", "账户", "account"}, []string{"GET /accounts", "GET /accounts/:id", "GET /accounts/:id/models"}},
 	{Permission{"accounts.create", "创建账户", "账户", "account"}, []string{"POST /accounts", "POST /accounts/import/codex-session", "GET /accounts/import/codex-session/capabilities", "POST /accounts/import/codex-session/paused", "POST /accounts/import/codex-session/unscheduled"}},
 	{Permission{"accounts.update", "编辑名称与备注", "账户", "account"}, []string{"PUT /accounts/:id"}},

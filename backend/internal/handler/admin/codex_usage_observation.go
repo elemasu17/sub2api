@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
@@ -141,8 +140,7 @@ func (h *OpenAIOAuthHandler) CodexUsageObservation(c *gin.Context) {
 	} else if u != nil && u.AccountID != "" && u.AccountID == before.GetChatGPTAccountID() {
 		result.Status, result.Reason = "valid", "upstream_accepted"
 		if h.scopedOpenAIHasPermission(c, id, "accounts.identity.read", false) {
-			switch plan := strings.ToLower(strings.TrimSpace(u.PlanType)); plan {
-			case "free", "plus", "team", "pro", "business", "enterprise":
+			if plan := service.KnownOpenAIPlan(u.PlanType); plan != "" {
 				result.Plan = &plan
 			}
 		}

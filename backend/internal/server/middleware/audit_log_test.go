@@ -164,6 +164,9 @@ func TestCodexDeviceAuditSuppressesPairingSecrets(t *testing.T) {
 func TestUnscheduledCodexImportOmitsCredentialAuditBody(t *testing.T) {
 	testCodexImportOmitsCredentialAuditBody(t, "/api/v1/admin/accounts/import/codex-session/unscheduled")
 }
+func TestSessionSubscriptionOmitsCredentialAuditBody(t *testing.T) {
+	testCodexImportOmitsCredentialAuditBody(t, "/api/v1/admin/openai/session-subscription")
+}
 func testCodexImportOmitsCredentialAuditBody(t *testing.T, path string) {
 	gin.SetMode(gin.TestMode)
 	repository := &auditCaptureRepository{}
