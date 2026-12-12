@@ -641,8 +641,8 @@ func TestOpenAIQuotaAutoResetService_CancelsRedeemWhenTriggerWindowDisabledMidFl
 		quota := &autoResetTestQuota{usage: &OpenAIQuotaUsage{
 			FetchedAt: now.Unix(),
 			RateLimit: &OpenAIRateLimit{
-				PrimaryWindow:   &OpenAIRateLimitWindow{UsedPercent: 100, LimitWindowSeconds: 5 * 60 * 60, ResetAfterSeconds: 3600, ResetAt: now.Add(time.Hour).Unix()},
-				SecondaryWindow: &OpenAIRateLimitWindow{UsedPercent: 20, LimitWindowSeconds: 7 * 24 * 60 * 60, ResetAfterSeconds: 48 * 3600, ResetAt: now.Add(48 * time.Hour).Unix()},
+				PrimaryWindow:   &OpenAIRateLimitWindow{UsedPercent: new(float64(100)), LimitWindowSeconds: 5 * 60 * 60, ResetAfterSeconds: 3600, ResetAt: now.Add(time.Hour).Unix()},
+				SecondaryWindow: &OpenAIRateLimitWindow{UsedPercent: new(float64(20)), LimitWindowSeconds: 7 * 24 * 60 * 60, ResetAfterSeconds: 48 * 3600, ResetAt: now.Add(48 * time.Hour).Unix()},
 			},
 			RateLimitResetCredits: &OpenAIRateLimitResetCredits{
 				AvailableCount: 1,
@@ -888,8 +888,8 @@ func TestOpenAIQuotaAutoResetService_DisablingFailedWindowDoesNotMarkFreshNoCred
 	quota := &autoResetTestQuota{usage: &OpenAIQuotaUsage{
 		FetchedAt: now.Unix(),
 		RateLimit: &OpenAIRateLimit{
-			PrimaryWindow:   &OpenAIRateLimitWindow{UsedPercent: 100, LimitWindowSeconds: 5 * 60 * 60, ResetAfterSeconds: 3600, ResetAt: now.Add(time.Hour).Unix()},
-			SecondaryWindow: &OpenAIRateLimitWindow{UsedPercent: 100, LimitWindowSeconds: 7 * 24 * 60 * 60, ResetAfterSeconds: 48 * 3600, ResetAt: now.Add(48 * time.Hour).Unix()},
+			PrimaryWindow:   &OpenAIRateLimitWindow{UsedPercent: new(float64(100)), LimitWindowSeconds: 5 * 60 * 60, ResetAfterSeconds: 3600, ResetAt: now.Add(time.Hour).Unix()},
+			SecondaryWindow: &OpenAIRateLimitWindow{UsedPercent: new(float64(100)), LimitWindowSeconds: 7 * 24 * 60 * 60, ResetAfterSeconds: 48 * 3600, ResetAt: now.Add(48 * time.Hour).Unix()},
 		},
 		RateLimitResetCredits: &OpenAIRateLimitResetCredits{
 			AvailableCount: 1,
@@ -939,8 +939,8 @@ func TestOpenAIQuotaAutoResetService_Only7dEndToEnd(t *testing.T) {
 	quota := &autoResetTestQuota{usage: &OpenAIQuotaUsage{
 		FetchedAt: now.Unix(),
 		RateLimit: &OpenAIRateLimit{
-			PrimaryWindow:   &OpenAIRateLimitWindow{UsedPercent: 100, LimitWindowSeconds: 5 * 60 * 60, ResetAfterSeconds: 3600, ResetAt: now.Add(time.Hour).Unix()},
-			SecondaryWindow: &OpenAIRateLimitWindow{UsedPercent: 50, LimitWindowSeconds: 7 * 24 * 60 * 60, ResetAfterSeconds: 48 * 3600, ResetAt: now.Add(48 * time.Hour).Unix()},
+			PrimaryWindow:   &OpenAIRateLimitWindow{UsedPercent: new(float64(100)), LimitWindowSeconds: 5 * 60 * 60, ResetAfterSeconds: 3600, ResetAt: now.Add(time.Hour).Unix()},
+			SecondaryWindow: &OpenAIRateLimitWindow{UsedPercent: new(float64(50)), LimitWindowSeconds: 7 * 24 * 60 * 60, ResetAfterSeconds: 48 * 3600, ResetAt: now.Add(48 * time.Hour).Unix()},
 		},
 		RateLimitResetCredits: &OpenAIRateLimitResetCredits{
 			AvailableCount: 1,
@@ -957,7 +957,7 @@ func TestOpenAIQuotaAutoResetService_Only7dEndToEnd(t *testing.T) {
 	require.Zero(t, quota.resetCalls.Load(), "仅选 7d 时 5h 满额不得用卡")
 	require.Equal(t, OpenAIAutoResetStatusAvailable, repo.stateForTest().Status)
 
-	quota.usage.RateLimit.SecondaryWindow.UsedPercent = 100
+	quota.usage.RateLimit.SecondaryWindow.UsedPercent = new(float64(100))
 	repo.setExtraForTest("codex_7d_used_percent", 100.0)
 	require.NoError(t, service.evaluateAccount(context.Background(), 504))
 	require.Equal(t, int32(1), quota.resetCalls.Load(), "7d 满额后即使 5h 已满也应兑换一张卡")
@@ -987,8 +987,8 @@ func TestOpenAIQuotaAutoResetService_Only5hEndToEnd(t *testing.T) {
 	quota := &autoResetTestQuota{usage: &OpenAIQuotaUsage{
 		FetchedAt: now.Unix(),
 		RateLimit: &OpenAIRateLimit{
-			PrimaryWindow:   &OpenAIRateLimitWindow{UsedPercent: 50, LimitWindowSeconds: 5 * 60 * 60, ResetAfterSeconds: 3600, ResetAt: now.Add(time.Hour).Unix()},
-			SecondaryWindow: &OpenAIRateLimitWindow{UsedPercent: 100, LimitWindowSeconds: 7 * 24 * 60 * 60, ResetAfterSeconds: 48 * 3600, ResetAt: now.Add(48 * time.Hour).Unix()},
+			PrimaryWindow:   &OpenAIRateLimitWindow{UsedPercent: new(float64(50)), LimitWindowSeconds: 5 * 60 * 60, ResetAfterSeconds: 3600, ResetAt: now.Add(time.Hour).Unix()},
+			SecondaryWindow: &OpenAIRateLimitWindow{UsedPercent: new(float64(100)), LimitWindowSeconds: 7 * 24 * 60 * 60, ResetAfterSeconds: 48 * 3600, ResetAt: now.Add(48 * time.Hour).Unix()},
 		},
 		RateLimitResetCredits: &OpenAIRateLimitResetCredits{
 			AvailableCount: 1,
@@ -1005,7 +1005,7 @@ func TestOpenAIQuotaAutoResetService_Only5hEndToEnd(t *testing.T) {
 	require.Zero(t, quota.resetCalls.Load(), "仅选 5h 时 7d 满额不得用卡")
 	require.Equal(t, OpenAIAutoResetStatusAvailable, repo.stateForTest().Status)
 
-	quota.usage.RateLimit.PrimaryWindow.UsedPercent = 100
+	quota.usage.RateLimit.PrimaryWindow.UsedPercent = new(float64(100))
 	repo.setExtraForTest("codex_5h_used_percent", 100.0)
 	require.NoError(t, service.evaluateAccount(context.Background(), 505))
 	require.Equal(t, int32(1), quota.resetCalls.Load(), "5h 满额后即使 7d 已满也应兑换一张卡")
