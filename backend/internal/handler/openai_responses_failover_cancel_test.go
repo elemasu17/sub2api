@@ -5,6 +5,7 @@ package handler
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -51,29 +52,23 @@ func (u *openAIResponsesFailoverCancelUpstream) calls() []int64 {
 
 func newOpenAIResponsesFailoverTestHandler(t *testing.T, upstream service.HTTPUpstream) *OpenAIGatewayHandler {
 	t.Helper()
-	accounts := []service.Account{
-		{
-			ID:          1,
-			Name:        "responses-account-1",
+	return newOpenAIResponsesFailoverTestHandlerWithAccounts(t, upstream, 2)
+}
+
+func newOpenAIResponsesFailoverTestHandlerWithAccounts(t *testing.T, upstream service.HTTPUpstream, count int) *OpenAIGatewayHandler {
+	t.Helper()
+	accounts := make([]service.Account, count)
+	for i := range accounts {
+		accounts[i] = service.Account{
+			ID:          int64(i + 1),
+			Name:        fmt.Sprintf("responses-account-%d", i+1),
 			Platform:    service.PlatformOpenAI,
 			Type:        service.AccountTypeOAuth,
 			Status:      service.StatusActive,
 			Schedulable: true,
-			Concurrency: 0,
-			Priority:    0,
-			Credentials: map[string]any{"access_token": "token-1"},
-		},
-		{
-			ID:          2,
-			Name:        "responses-account-2",
-			Platform:    service.PlatformOpenAI,
-			Type:        service.AccountTypeOAuth,
-			Status:      service.StatusActive,
-			Schedulable: true,
-			Concurrency: 0,
-			Priority:    1,
-			Credentials: map[string]any{"access_token": "token-2"},
-		},
+			Priority:    i,
+			Credentials: map[string]any{"access_token": fmt.Sprintf("token-%d", i+1)},
+		}
 	}
 	accountRepo := openAIImagesFailoverAccountRepo{accounts: accounts}
 	cfg := &config.Config{RunMode: config.RunModeSimple}
