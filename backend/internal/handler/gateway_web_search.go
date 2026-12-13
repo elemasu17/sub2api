@@ -25,6 +25,10 @@ import (
 const (
 	defaultGrokWebSearchResults = 5
 	maxGrokWebSearchResults     = 20
+	// A web search request may switch to six additional accounts after its
+	// initial account, for up to seven total upstream attempts.
+	maxGrokWebSearchFailoverAccounts = 6
+	maxGrokWebSearchAttempts         = 1 + maxGrokWebSearchFailoverAccounts
 )
 
 func (h *GatewayHandler) WebSearch(c *gin.Context) {
@@ -149,8 +153,8 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 		}
 	}()
 
-	// First attempt + up to 3 failover accounts (max 4 total).
-	for attempt := 0; attempt < 4; attempt++ {
+	// First attempt + up to six failover accounts (max seven total).
+	for attempt := 0; attempt < maxGrokWebSearchAttempts; attempt++ {
 		selected, selectErr := h.gatewayService.SelectAccountWithLoadAwareness(
 			c.Request.Context(), groupID, "", searchModel, failedAccounts, "", 0,
 		)
