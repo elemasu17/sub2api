@@ -15,7 +15,8 @@ const (
 	openAIOAuth429RetryWindow             = 2 * time.Minute
 	openAIOAuth429RetryDelay              = 500 * time.Millisecond
 	openAIOAuth429MaxRetryDelay           = 8 * time.Second
-	openAIOAuth429MaxAccountAttempts      = 3
+	openAIOAuth429MaxAccountSwitches      = 6
+	openAIOAuth429MaxAccountAttempts      = 1 + openAIOAuth429MaxAccountSwitches
 	openAIStopSchedulingBridgeCooldown    = 2 * time.Minute
 	openAIOAuth429StormWindow             = 10 * time.Second
 	openAIOAuth429StormMaxAccountSwitches = 1
@@ -620,8 +621,7 @@ func (s *OpenAIGatewayService) ShouldStopOpenAIOAuth429Failover(account *Account
 	if statusCode != http.StatusTooManyRequests || !isOpenAIOAuthAccount(account) {
 		return false
 	}
-	// Each OpenAI OAuth candidate has already consumed its full same-account
-	// retry window before reaching this switch point. A global storm is useful
-	// telemetry, but must not prevent trying the bounded next-account budget.
+	// Callers increment before checking, so the first failed account counts
+	// as one attempt. Earlier failures (including 503s) share this budget.
 	return failedSwitches >= openAIOAuth429MaxAccountAttempts
 }

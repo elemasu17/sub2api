@@ -176,6 +176,61 @@ func TestOpenAIGatewayHandlerResponses_AstraProBoth403NoDowngrade(t *testing.T) 
 	require.Equal(t, "upstream_error", gjson.GetBytes(rec.Body.Bytes(), "error.type").String())
 }
 
+func TestOpenAIGatewayHandlerResponses_OAuth429Failover(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	for _, tc := range []struct {
+		name         string
+		failures     []int
+		maxSwitches  int
+		wantStatus   int
+		wantAttempts int
+	}{
+		{"recover after mixed failures", []int{503, 503, 429}, 10, 200, 4},
+		{"seventh account succeeds", []int{429, 429, 429, 429, 429, 429}, 10, 200, 7},
+		{"eighth account is never tried", []int{429, 429, 429, 429, 429, 429, 429}, 10, 429, 7},
+		{"lower gateway limit wins", []int{429, 429}, 1, 429, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var answers []*http.Response
+			for _, status := range tc.failures {
+				header := http.Header{"Content-Type": []string{"application/json"}}
+				body := `{"error":{"type":"server_error","message":"Service unavailable"}}`
+				if status == http.StatusTooManyRequests {
+					// An exhausted 5h quota must skip transient same-account retries.
+					header.Set("x-codex-primary-used-percent", "100")
+					header.Set("x-codex-primary-window-minutes", "300")
+					header.Set("x-codex-primary-reset-after-seconds", "3600")
+					body = `{"error":{"type":"usage_limit_reached","message":"Usage limit reached"}}`
+				}
+				answers = append(answers, &http.Response{
+					StatusCode: status, Header: header, Body: io.NopCloser(bytes.NewBufferString(body)),
+				})
+			}
+			upstream := newAstraProCapturedUpstream(append(answers, astra200())...)
+			handler := newOpenAIResponsesFailoverTestHandlerWithAccounts(t, upstream, 8)
+			handler.maxAccountSwitches = tc.maxSwitches
+			c, rec := newAstraProFailoverContext(t, astraProRequestBody)
+
+			handler.Responses(c)
+
+			_, accountIDs, _ := upstream.snapshot()
+			require.Len(t, accountIDs, tc.wantAttempts)
+			seen := make(map[int64]bool)
+			for _, id := range accountIDs {
+				require.False(t, seen[id], "retried account %d", id)
+				seen[id] = true
+			}
+			require.Equal(t, tc.wantStatus, rec.Code, rec.Body.String())
+			if tc.wantStatus == http.StatusOK {
+				require.Equal(t, "completed", gjson.GetBytes(rec.Body.Bytes(), "status").String())
+			} else {
+				require.Equal(t, "rate_limit_error", gjson.GetBytes(rec.Body.Bytes(), "error.type").String())
+			}
+		})
+	}
+}
+
 // passthrough -> non-passthrough drops only the encrypted *input* reasoning item;
 // the official top-level reasoning.mode/effort survive verbatim.
 func TestDeriveOpenAIForwardAttemptBody_AstraCrossModeKeepsTopLevelReasoningMode(t *testing.T) {
