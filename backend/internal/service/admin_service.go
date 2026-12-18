@@ -426,7 +426,7 @@ type CreateAccountInput struct {
 	// CreateUnscheduled is the v2 Codex import mode: active with scheduling off.
 	// Internal only; ordinary account create keeps its legacy defaults.
 	CreateUnscheduled bool
-	GroupSyncEnabled   *bool
+	GroupSyncEnabled  *bool
 	// SkipDefaultGroupBind prevents auto-binding to platform default group when GroupIDs is empty.
 	SkipDefaultGroupBind bool
 	// SkipMixedChannelCheck skips the mixed channel risk check when binding groups.
@@ -705,6 +705,7 @@ var ErrRPMStatusUnavailable = infraerrors.New(http.StatusNotImplemented, "RPM_ST
 
 // adminServiceImpl implements AdminService
 type adminServiceImpl struct {
+	poolPolicyEnabled    bool
 	cfg                  *config.Config
 	userRepo             UserRepository
 	groupRepo            GroupRepository
@@ -797,6 +798,7 @@ func NewAdminService(
 	userPlatformQuotaRepo UserPlatformQuotaRepository,
 ) AdminService {
 	return &adminServiceImpl{
+		poolPolicyEnabled:    poolPolicyWritesEnabled(),
 		cfg:                  cfg,
 		userRepo:             userRepo,
 		groupRepo:            groupRepo,

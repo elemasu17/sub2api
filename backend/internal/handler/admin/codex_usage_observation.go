@@ -2,11 +2,8 @@ package admin
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"net/http"
 	"strconv"
 	"time"
@@ -28,33 +25,18 @@ type usageObservation struct {
 	Reason        string     `json:"reason_code"`
 	WeeklyUsed    *float64   `json:"weekly_used_percent"`
 	WeeklyReset   *int64     `json:"weekly_reset_at"`
+	FiveHourUsed  *float64   `json:"five_hour_used_percent"`
+	FiveHourReset *int64     `json:"five_hour_reset_at"`
 	Plan          *string    `json:"plan_type"`
 	LastSampleAt  *time.Time `json:"last_sample_at,omitempty"`
 }
 
-func oauthGeneration(a *service.Account) string {
-	if a == nil || !a.IsOpenAIOAuth() || a.IsShadow() || a.IsOpenAIAgentIdentity() || a.IsOpenAIPersonalAccessToken() || a.GetChatGPTAccountID() == "" || a.GetOpenAIAccessToken() == "" {
-		return ""
-	}
-	raw, _ := json.Marshal([]any{a.ID, a.GetChatGPTAccountID(), a.GetOpenAIRefreshToken(), a.GetOpenAIAccessToken()})
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:])
-}
-
-var generationKey = func() [32]byte {
-	var key [32]byte
-	rand.Read(key[:])
-	return key
-}()
-
 func scopedOAuthBinding(a *service.Account) gin.H {
-	generation := oauthGeneration(a)
+	generation := service.CodexPoolGeneration(a)
 	if generation == "" {
 		return nil
 	}
-	mac := hmac.New(sha256.New, generationKey[:])
-	mac.Write([]byte(generation))
-	return gin.H{"generation": hex.EncodeToString(mac.Sum(nil)), "workspace_id": a.GetChatGPTAccountID(), "user_id": a.GetChatGPTUserID()}
+	return gin.H{"generation": generation, "workspace_id": a.GetChatGPTAccountID(), "user_id": a.GetChatGPTUserID()}
 }
 
 func (h *OpenAIOAuthHandler) observationAccount(c *gin.Context, id int64) (*service.Account, bool) {
@@ -100,7 +82,8 @@ func (h *OpenAIOAuthHandler) CodexUsageObservation(c *gin.Context) {
 	c.Header("Cache-Control", "private, no-store")
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	nonce := c.GetHeader("X-Codex-Observation-Id")
-	if u, e := uuid.Parse(nonce); err != nil || id <= 0 || e != nil || u.Version() != 4 || nonce != u.String() {
+	if u, e := uuid.Parse(nonce); err != nil || id <= 0 || e != nil || u.Version() != 4 || nonce != u.String() ||
+		len(c.Request.Header.Values("X-Codex-Observation-Id")) != 1 || len(c.Request.Header.Values("X-Codex-Workspace-Binding")) > 1 {
 		response.BadRequest(c, "Invalid observation request")
 		return
 	}
@@ -109,7 +92,7 @@ func (h *OpenAIOAuthHandler) CodexUsageObservation(c *gin.Context) {
 		return
 	}
 	result := usageObservation{ObservationID: nonce, AccountID: id, Source: "wham_usage", ObservedAt: time.Now().UTC(), Status: "unknown", Reason: "workspace_unconfirmed"}
-	generation := oauthGeneration(before)
+	generation := service.CodexPoolGeneration(before)
 	if generation == "" || c.GetHeader("X-Codex-Workspace-Binding") != workspaceBinding(nonce, id, before.GetChatGPTAccountID()) {
 		response.Success(c, result)
 		return
@@ -124,13 +107,26 @@ func (h *OpenAIOAuthHandler) CodexUsageObservation(c *gin.Context) {
 		response.Error(c, 503, "Quota read unavailable")
 		return
 	}
+	observer, _ := h.adminService.(codexAuthObserver)
+	var attempt *service.CodexAuthAttempt
+	if observer != nil && before.Status == service.StatusError && !before.Schedulable {
+		attempt, err = observer.BeginCodexAuthObservation(c.Request.Context(), before, nonce)
+		if err != nil {
+			response.Error(c, 409, "Observation unavailable")
+			return
+		}
+	}
 	u, readErr := reader.QueryUsageWindow(c.Request.Context(), before)
+	result.ObservedAt = time.Now().UTC()
 	after, ok := h.observationAccount(c, id)
 	if !ok {
 		return
 	}
-	result.ObservedAt = time.Now().UTC()
-	if oauthGeneration(after) != generation {
+	if attempt != nil && observer.FinishCodexAuthObservation(c.Request.Context(), attempt, u, readErr, result.ObservedAt) != nil {
+		response.Error(c, 409, "Observation changed")
+		return
+	}
+	if service.CodexPoolGeneration(after) != generation {
 		result.Reason = "credential_changed"
 	} else if readErr != nil {
 		result.Reason = "quota_unavailable"
@@ -154,6 +150,18 @@ func (h *OpenAIOAuthHandler) CodexUsageObservation(c *gin.Context) {
 				}
 				if w.ResetAt > 0 {
 					result.WeeklyReset = &w.ResetAt
+				}
+				break
+			}
+			for _, w := range []*service.OpenAIRateLimitWindow{u.RateLimit.PrimaryWindow, u.RateLimit.SecondaryWindow} {
+				if w == nil || w.LimitWindowSeconds != 18000 {
+					continue
+				}
+				if w.UsedPercent != nil && *w.UsedPercent >= 0 && *w.UsedPercent <= 100 {
+					result.FiveHourUsed = w.UsedPercent
+				}
+				if w.ResetAt > 0 {
+					result.FiveHourReset = &w.ResetAt
 				}
 				break
 			}

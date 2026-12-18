@@ -182,3 +182,125 @@ curl 'https://example.invalid/api/v1/admin/accounts/import/codex-session' \
 ```
 
 生命周期接口位于 `/api/v1/admin/settings/admin-api-keys`：`GET` 列表及目录、`POST` 创建、`PUT /<KEY_ID>` 更新、`POST /<KEY_ID>/rotate` 轮换、`DELETE /<KEY_ID>` 永久撤销、`DELETE /<KEY_ID>/record` 删除已撤销记录。更新请求包含完整配置与策略；不要将未提交字段当作保持原值的 PATCH 语义。
+
+## 受限账号短窗统计
+
+`POST /api/v1/admin/accounts/pool-metrics/batch` 供管理端批量核对本站入账、流式首字和当前运行阻断。只读本地 PostgreSQL，无上游调用、调度变更或共享响应缓存。基本统计复用既有库表。随管理 API 注册，独立于调度开关。当前仅有本地实现及合成验证。
+
+### 调用与权限
+
+使用现有管理面认证。受限管理密钥须在同一条 `accounts.stats.read` 规则内匹配每个账号的类型、平台及分组。单有 `accounts.usage.read`、`accounts.read` 或 `openai.quota.read` 无法进入该路由。每批在同一只读可重复读快照先核对全部账号，再聚合。任一 ID 不存在、已软删或越权，整批返回相同的 404，不能用它确认删号。
+
+```json
+{"account_ids":[7,9],"as_of":"2026-12-19T00:00:00Z"}
+```
+
+- 传入 1 至 100 个正整数，去重前计数，响应按首次出现顺序排列。请求体上限 4096 字节。
+- 日常轮询可省略 `as_of`，取服务端接收时刻。指定时传带时区的 RFC 3339，须在服务器最近 24 小时内，不能超前。示例为固定时间，仅便于理解。实际使用时替换为近期时间。响应统一为 UTC，按 PostgreSQL 微秒精度向下截断。
+- 成功为 HTTP 200，`{code: 0, message: "success", data: {as_of, accounts}}`。每个账号包含 `account_id`、`revision`、`windows` 和可选 `runtime`。无入账的已授权账号也有四个窗口。只返回账号汇总，不返回请求、用户、密钥、订单、上游响应、原始路径或错误内容。
+
+### 读数
+
+固定四窗依次为 15、60、360、1440 分钟。取 `usage_logs.created_at` 位于 `[as_of − minutes, as_of)` 的入账行。窗口重叠，不能相加。影子号与母号各按自身 ID 单独统计。以下为单个窗口示例。
+
+```json
+{
+  "minutes": 60,
+  "rows": 4,
+  "stream_rows": 4,
+  "ttft_count": 2,
+  "ttft_sum_ms": 400,
+  "ttft_missing": 1,
+  "ttft_zero": 1,
+  "ttft_negative": 0,
+  "ttft_mean_ms": 200,
+  "ttft_p50_ms": 200,
+  "ttft_p95_ms": 290,
+  "ttft_histogram": [1,1,0,0,0,0,0],
+  "cost_usd": "6.00000000000000",
+  "latest_minute": "2026-12-18T23:56:00Z",
+  "complete": true,
+  "strata_complete": true,
+  "strata": [{
+    "group_id": 1,
+    "requested_model": "gpt-6-astra",
+    "sent_model": "gpt-6-luna",
+    "response_model": "gpt-6-luna",
+    "protocol": "responses_http",
+    "stream": true,
+    "ttft_mode": "unknown",
+    "rows": 4,
+    "stream_rows": 4,
+    "ttft_count": 2,
+    "ttft_sum_ms": 400,
+    "ttft_missing": 1,
+    "ttft_zero": 1,
+    "ttft_negative": 0,
+    "ttft_mean_ms": 200,
+    "ttft_p50_ms": 200,
+    "ttft_p95_ms": 290,
+    "ttft_histogram": [1,1,0,0,0,0,0],
+    "cost_usd": "6.00000000000000"
+  }]
+}
+```
+
+- `rows` 含所有入账行，`stream_rows` 只计流式。流式且 `first_token_ms > 0` 计入 `ttft_count`、总毫秒、均值和连续分位数。流式缺值、零、负值单列，四类之和等于流式数。无有效样本时均值、P50、P95 均为 null。直方图为非累计桶，右闭上界依次为 100、500、1000、2000、5000、10000 毫秒和正无穷。无行可省略直方图。跨层均值使用总毫秒与样本数，不能平均分位数。
+- `cost_usd` 是 PostgreSQL 十进制字符串。按迁移 250 的账号计价公式 `SUM(COALESCE(account_stats_cost,total_cost) * COALESCE(account_rate_multiplier,1))` 累计，保留零倍率和零定价。用户费用、兑换和上游共享额度不参与。入账速度试算取窗口小计乘以 60 再除以分钟数。
+- `complete` 表示本次完整查到留存行且账号创建时间不晚于窗口起点。无行、账号新建不足整窗时为 false，零仅表示可见小计。消费速度在覆盖不足时标未知。完整查询仍可能遭遇历史清理、采集丢失和迟到入账，不证明入口覆盖、实际交付、已结清或无需求。`latest_minute` 为最近入账归属分钟，空窗省略。对相同账号、权限和 `as_of` 重读，按可见窗口内容的 `revision` 识别修订，替换旧统计。该字段与凭据、策略及冷却版本无关。
+- `strata` 按请求组、请求模型、实发模型、上游自报模型、协议、流式与否和计时模式分层。只保留公开 OpenAI 模型目录内的精确 ID，历史请求或实发字段为空时按已有记账语义回退到 `model`，其他值统一为 `unknown`。模型层不代表唯一成功终态。协议取 `responses_http`、`chat_completions`、`messages`、`ws_v2`、`live` 或 `unknown`。历史未逐行记录计时模式，统一为 `unknown`。组为空用 null。账号总账跨组，权限外的组分层省略，`strata_complete=false` 时不能由分层还原总计。
+- `runtime` 在存在可核验的冷却、过载或事件时提供，含实际快照时间 `observed_at` 和适用的 `rate_limited_at`、`rate_limit_reset_at`、`overload_until`。时间均为 RFC 3339。历史 `as_of` 不回放冷却状态。缺少期限不保证运行健康。冷却不能证明额度耗尽、429 次数或归因。
+- 事件采集已开启且迁移 257 就绪时，额外具备 `accounts.read`、`accounts.identity.read`、`openai.quota.read` 的 OpenAI OAuth 账号可在 `runtime` 看到截至 `as_of` 前 24 小时最近一次 `last_quota_event_at` 和 `last_astra_to_luna_at`。仅取进程内最近尝试见证和账号更新时间均匹配的同次转发事件。降级还须请求、映射、实发均为 Astra，成功终态唯一确认 Luna。未命中、重启、账号变化或证据不足均省略。时间只提示复核，不证明仍在受限或持有当前代凭据。
+- 示例属于主动映射。用量缺少唯一成功终态、冲突排除及凭据代证明，普通映射、声明缺失和 mismatch 均不判为降级。完整事件核对走独立的 `POST /api/v1/admin/accounts/pool-events/batch`，按该接口的权限、时效和代次复核。统计查询不读取凭据，也不替代授权观测。禁止据此自动降权、恢复或删除。
+
+### 预算与故障
+
+每进程最多两批在查，服务截止时间 5 秒，数据库单条语句 4 秒。按账号与时间索引限定 24 小时数据，最多 100000 条用量行和 4096 条聚合结果，超限探测各多读一条。单号超过 1024 个关联组无法完整校验，按不可见处理。响应最大 1 MiB。失败不返回部分统计。
+
+| HTTP | 处理 |
+| --- | --- |
+| 400 | 检查请求大小、格式、数量、正整数与时刻 |
+| 401 / 403 | 核对管理面身份及统计权限 |
+| 404 | 复核映射和逐号授权 |
+| 422 | 超过行数或响应预算，可在调用总预算内缩小批次。单号仍超限标未知 |
+| 503 | 服务繁忙、超时或查询失败，退避重试，不能补零 |
+
+回退先停止调用再回退管理 API，保留原累计口径及权限。无需改动记账、调度或运行配置。
+
+### 本地回归
+
+从 backend 运行。可选 PostgreSQL 校验使用隔离的本机 Unix 套接字及单连接临时表，未设置变量时仅跳过 PostgreSQL 用例。勿连接业务库。
+
+```sh
+GOMAXPROCS=3 go test -tags=unit ./internal/server/routes ./internal/service -run '^TestPoolMetrics' -count=1
+POOL_METRICS_TEST_SOCKET=/absolute/path/to/isolated/socket GOMAXPROCS=3 go test -race -tags=unit ./internal/server/routes ./internal/service -run '^TestPoolMetrics' -count=1
+```
+
+## Codex号池事件、受限恢复与策略
+
+2026-12-19 本地候选，未部署。与 chu-aibj、dan-mono 同名分支 `codex/pool-operations-1219` 配套。业务口径见 [AIBJ 最终调度规则](https://github.com/elemasu17/chu-aibj/blob/codex/pool-operations-1219/docs/codex-scheduling-final.md)及[分阶段切换](https://github.com/elemasu17/chu-aibj/blob/codex/pool-operations-1219/docs/codex-scheduling/rollout.md)，调用方见 [GW 运行手册](https://github.com/elemasu17/dan-mono/blob/codex/pool-operations-1219/apps/gw/docs/openai-accounts/pool-operations.md)。GW 沿用受管的受限访问主体，独立 Worker 不访问中转管理面。没有自动授予任何新权限。
+
+### 事件窗口
+
+- 部署时先执行本仓 [256](../backend/migrations/256_codex_pool_policy.sql)、[257](../backend/migrations/257_pool_events.sql)、[258](../backend/migrations/258_codex_auth_recovery.sql)。仅当 `SUB2API_CODEX_POOL_EVENTS_ENABLED=true` 时开启采集。`POST /api/v1/admin/accounts/pool-events/batch` 接收 `account_ids` 数组。受限主体需要 `accounts.stats.read`，逐条历史组也须授权。明细、代次与见证还须 `accounts.read`、`accounts.identity.read`、`openai.quota.read`。只读聚合权限不能获得事件明细。
+- 按尝试开始时间在 `[as_of - 10min, as_of)` 内逐账号去重入口。`as_of` 约比当前时钟早 120 秒，等待未决尝试结束。跨账号重试的分母不能跨账号直接相加。返回 `complete`、`gap`、`rate_window`、`delivery` 和受限事件。24 小时历史使用有界环形表及最新样本，`history_complete=false`，水位不能充当无损游标。单批超 5 万次尝试或响应超 1 MiB 时返回 422。事件与统计共享并发预算。
+- 默认不能用窗口证明恢复。仅当确认此进程独占原生 Codex HTTP 相关流量及事件读写，无滚动重叠，才可声明 `SUB2API_CODEX_POOL_EVENTS_EXCLUSIVE_SCOPE=openai_http_native_v1`。范围在采集初始化时冻结。WS、图片、Compact、插件及跨族委派不提供完整性证明。重启或切代后先重新绑定和预热。掉数、未决、未知、计数不一致或混用其他范围均不得自动调权。终态以网关实际消费的帧为边界，不主动延长请求等待后续帧。
+- 自然请求的模型证据由 [采集器](../backend/internal/service/openai_pool_capture.go)和[族识别](../backend/internal/service/codex_pool_models.go)核验。请求和实际发送均属 Astra，成功终态唯一声明 Luna 且映射无冲突才是强事件。配置映射、复合意图、缺终态和模型冲突不据此惩罚账号。
+
+### 策略、删除和恢复
+
+下表路径统一相对于 `/api/v1/admin/accounts`。所有条件变更必须回读，过期、冲突或结果未知保留原目标对账。禁止在失败后改用普通清错或旧 DELETE。
+
+| 操作 | 受限调用条件与响应 |
+| --- | --- |
+| `GET /:id/pool-policy` | 实际组完整 `accounts.read`，另需 `accounts.pool-policy`、`accounts.identity.read`、`openai.quota.read`。读取版本、代次、是否拒绝 Astra、分组优先级和提示。最新强证据另需统计权 |
+| `PUT /:id/pool-policy` | 同一主体具备统计和状态权限。一次一项动作，`expected_revision`、`expected_credential_generation`、`team5x_confirmed`。只允许明确的 Team 5X OAuth 主体，排除影子及带子号的映射。存在独立冲突时 409，受限隐藏 404 |
+| `deny_astra`、`allow_astra` | 关调度后再读版本，需 `accounts.models.write`。解除另需 `accounts.pool-review`、`operator_reviewed` 与唯一 `review_id`。中转对可用能力与发送进行限制，换证、模型同步和关开关不清除存量限制 |
+| `demote`、`restore` | 关调度。原组及目标组均核对完整读取、`accounts.groups`、`accounts.schedule`、状态、`accounts.credentials`、模型、删除、恢复、用量及统计。降权只留 5 组并在原数值上加 10。恢复时 GW 提交现行合法组。高级调度开启不新增降权 |
+| `hint`、`withdraw_hint` | 需调度权限。提示只在有效时间内用于传统调度同档比较。`SUB2API_CODEX_POOL_KICK_MODE` 为 `off`、`shadow`、`experiment`，缺省关闭。服务回验失败保持原顺序 |
+| `POST /:id/delete-codex-if-closed` | 沿用 `accounts.delete`。受限详情在符合条件时返回 `codex_delete_precondition`。行锁内核对目标、代次、修订、停调、影子关系与权限，提交后回执。重复 404、权限隐藏和超时均不证明已删除 |
+| `POST /:id/recover-codex-auth-error` | 独立 `accounts.codex-auth-recovery` 与每个实际组的账号读取、身份、凭据、状态和额度权限。核对原始官方请求的永久 401、同主体受管 WHAM 失败、换代、有效新观测、身份与工作区、组集、版本及独立冷却。历史无来源错误不补证。受管记录才可在一次事务恢复状态和调度 |
+
+`SUB2API_CODEX_POOL_POLICY_ENABLED=true` 才接收新增的 Astra 限制。必须在全部承载进程统一开启后再允许 GW 写入。关闭且确知无存量时跳过额外查询。开关启用、存在历史限制或存量不确定时，发送前限时核实，存储异常拒绝受影响请求。回退时先冻结 GW 的新增策略与排序提示，保持历史拒绝和待对账。不得混跑会忽略新限制的旧进程。
+
+离线集成可在 `backend` 用具备私有 Unix socket 及临时 PostgreSQL 的非 root 环境运行 `go test -mod=readonly -tags=poolpg ./internal/repository -run '^Test(PoolOperations|CodexAuthRecovery|CodexConditionalDelete)Postgres$' -count=1`。禁止用共享生产实例运行。

@@ -544,10 +544,14 @@ func (r *accountRepository) updateLockedAccount(
 		SetConcurrency(account.Concurrency).
 		SetPriority(account.Priority).
 		SetStatus(account.Status).
-		SetErrorMessage(account.ErrorMessage).
 		SetSchedulable(schedulable).
 		SetAutoPauseOnExpired(account.AutoPauseOnExpired)
 
+	// The restricted patch API has no error_message field. Rewriting this
+	// column would look like an independent SetError to the 401 provenance fence.
+	if account.Status != service.StatusError || !account.IsOpenAIOAuth() || adminaccess.RestrictedFromContext(ctx) == nil {
+		builder.SetErrorMessage(account.ErrorMessage)
+	}
 	if settings.SetName {
 		builder.SetName(account.Name)
 	}

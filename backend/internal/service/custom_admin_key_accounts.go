@@ -250,6 +250,9 @@ func (s *adminServiceImpl) ScopedAdminWrite(ctx context.Context, id int64, actio
 			return nil, infraerrors.Forbidden("SCOPED_ACCOUNT_FORBIDDEN", "请由完整管理员管理关联影子账户")
 		}
 
+		if policy := accountPoolPolicy(a); policy.BasePriority != nil && (fields["group_ids"] != nil || fields["priority"] != nil) {
+			return nil, poolConflict()
+		}
 		if run != nil {
 			return run(txctx, a)
 		}
@@ -295,6 +298,13 @@ func (s *adminServiceImpl) ScopedAdminWrite(ctx context.Context, id int64, actio
 		if e != nil {
 			return nil, e
 		}
+		var rotation *codexRotation
+		if len(fields) == 1 && input.Credentials != nil {
+			rotation, e = takeCodexRotation(txctx, a, input.Credentials)
+			if e != nil {
+				return nil, e
+			}
+		}
 		// 受限更新按已授权字段补丁合并，避免上游完整编辑语义删除未授予的连接配置。
 		if input.Credentials != nil {
 			merged := maps.Clone(a.Credentials)
@@ -308,6 +318,9 @@ func (s *adminServiceImpl) ScopedAdminWrite(ctx context.Context, id int64, actio
 		if e != nil {
 			return nil, e
 		}
+		if e = rotation.restore(txctx, a, updated); e != nil {
+			return nil, e
+		}
 		if input.Schedulable != nil {
 			return s.SetAccountSchedulable(txctx, id, *input.Schedulable)
 		}
@@ -318,6 +331,10 @@ func (s *adminServiceImpl) ScopedAdminWrite(ctx context.Context, id int64, actio
 
 // scopedAdminTransaction 锁住账户行，分组更改和外部操作均须在重新验权之后执行。
 func (s *adminServiceImpl) scopedAdminTransaction(ctx context.Context, id int64, deleted bool, run func(context.Context) (*Account, error)) (*Account, error) {
+	return s.scopedAdminAccountTransaction(ctx, id, deleted, true, run)
+}
+
+func (s *adminServiceImpl) scopedAdminAccountTransaction(ctx context.Context, id int64, deleted, syncAfterCommit bool, run func(context.Context) (*Account, error)) (*Account, error) {
 	if s.entClient == nil {
 		return nil, fmt.Errorf("受限写入需要数据库事务")
 	}
@@ -342,6 +359,9 @@ func (s *adminServiceImpl) scopedAdminTransaction(ctx context.Context, id int64,
 	}
 	if err = tx.Commit(); err != nil {
 		return nil, err
+	}
+	if !syncAfterCommit {
+		return result, nil
 	}
 	if repo, ok := s.accountRepo.(interface {
 		ScopedAdminCommitted(context.Context, int64, bool)

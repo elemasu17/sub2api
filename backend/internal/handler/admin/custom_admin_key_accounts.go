@@ -53,6 +53,9 @@ func scopedAdminAccountDTO(a *service.Account, p adminaccess.Policy, detail ...b
 		if len(detail) > 0 && detail[0] && p.AllowsAccount("openai.quota.read", resource) {
 			if binding := scopedOAuthBinding(a); binding != nil {
 				result["codex_oauth_binding"] = binding
+				if condition := service.CodexDeletePrecondition(a, p); condition != nil {
+					result["codex_delete_precondition"] = condition
+				}
 			}
 		}
 		credentials, _ := result["credentials"].(gin.H)
@@ -94,6 +97,16 @@ func (h *AccountHandler) ScopedAdminKeyAccounts(c *gin.Context) {
 		return
 	}
 	base := "/api/v1/admin/accounts"
+	if path == base+"/:id/delete-codex-if-closed" && c.Request.Method == http.MethodPost {
+		return // Dedicated handler and transaction both require a restricted principal.
+	}
+	if path == base+"/:id/recover-codex-auth-error" && c.Request.Method == http.MethodPost {
+		return // Dedicated handler and transaction enforce restricted access.
+	}
+	if path == base+"/:id/pool-policy" {
+		// The handler requires a restricted principal and checks both scopes.
+		return
+	}
 	// The observation handler performs its own pre/post account authorization.
 	if (path == base+"/:id/codex-usage-observation" || path == base+"/:id/codex-forwarded-weekly") && c.Request.Method == "GET" {
 		if !adminaccess.RouteAllowed(principal.Policy, c.Request.Method, path) {
@@ -202,7 +215,19 @@ func (h *AccountHandler) ScopedAdminKeyAccounts(c *gin.Context) {
 			h.respondAvailableModels(c, a)
 			return
 		}
-		response.Success(c, scopedAdminAccountDTO(a, principal.Policy, true))
+		dto := scopedAdminAccountDTO(a, principal.Policy, true)
+		if dto["codex_delete_precondition"] != nil {
+			c.Header("Cache-Control", "private, no-store")
+		}
+		if api, ok := h.adminService.(interface {
+			CodexAuthRecoveryProof(context.Context, *service.Account) *service.CodexAuthProof
+		}); ok && dto["codex_oauth_binding"] != nil && a.Status == service.StatusError && !a.Schedulable {
+			c.Header("Cache-Control", "private, no-store")
+			if proof := api.CodexAuthRecoveryProof(ctx, a); proof != nil {
+				dto["codex_auth_error_recovery"] = proof
+			}
+		}
+		response.Success(c, dto)
 		return
 	}
 	if path == base+"/bulk-update" && c.Request.Method == "POST" {

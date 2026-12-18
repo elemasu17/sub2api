@@ -83,6 +83,10 @@ func (s *OpenAIGatewayService) ForwardResponsesInputTokens(
 	if account.ProxyID != nil && account.Proxy != nil {
 		proxyURL = account.Proxy.URL()
 	}
+	if err := s.checkPoolSend(ctx, account, prepared.OriginalModel, prepared.NormalizedModel, prepared.BillingModel, prepared.UpstreamModel, gjson.GetBytes(upstreamBody, "model").String()); err != nil {
+		writeOpenAIResponsesInputTokensError(c, http.StatusServiceUnavailable, "api_error", "Model temporarily unavailable")
+		return err
+	}
 	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
 	if err != nil {
 		safeErr := sanitizeUpstreamErrorMessage(err.Error())
@@ -326,6 +330,10 @@ func (s *OpenAIGatewayService) ForwardCountTokensAsAnthropic(
 	proxyURL := ""
 	if account.ProxyID != nil && account.Proxy != nil {
 		proxyURL = account.Proxy.URL()
+	}
+	if err := s.checkPoolSend(ctx, account, prepared.OriginalModel, prepared.NormalizedModel, prepared.BillingModel, prepared.UpstreamModel, gjson.GetBytes(upstreamBody, "model").String()); err != nil {
+		writeAnthropicCountTokensError(c, http.StatusServiceUnavailable, "api_error", "Model temporarily unavailable")
+		return err
 	}
 	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
 	if err != nil {

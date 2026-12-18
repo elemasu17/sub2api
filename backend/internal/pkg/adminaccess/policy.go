@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 )
 
 type Rule struct {
@@ -24,10 +25,11 @@ type Policy struct {
 }
 
 type Principal struct {
-	KeyID     string
-	KeyName   string
-	CreatorID int64
-	Policy    Policy
+	KeyUpdatedAt time.Time `json:"-"` // Authentication-time version, never a secret or a grant.
+	KeyID        string
+	KeyName      string
+	CreatorID    int64
+	Policy       Policy
 }
 
 type Account struct {

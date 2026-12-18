@@ -248,7 +248,7 @@ func authenticateScopedAdminRequest(c *gin.Context, key string, settings *servic
 		AbortWithError(c, 401, "INVALID_ADMIN_KEY", "Invalid admin API key")
 		return
 	}
-	principal := &adminaccess.Principal{KeyID: item.ID, KeyName: item.Name, CreatorID: item.CreatedBy, Policy: item.Policy}
+	principal := &adminaccess.Principal{KeyUpdatedAt: item.UpdatedAt, KeyID: item.ID, KeyName: item.Name, CreatorID: item.CreatedBy, Policy: item.Policy}
 	c.Request = c.Request.WithContext(adminaccess.WithPrincipal(c.Request.Context(), principal))
 	c.Set(string(ContextKeyUser), AuthSubject{UserID: user.ID, Concurrency: user.Concurrency})
 	c.Set(string(ContextKeyUserRole), user.Role)
