@@ -78,7 +78,8 @@ sudo python3 restore.py /protected/recovery.tar.gz \
 
 ```sh
 sudo python3 deploy.py /protected/sub2api_VERSION_linux_amd64.tar.gz \
-  --sha256 VERIFIED_SHA256 --database sub2api
+  --sha256 VERIFIED_SHA256 --database sub2api \
+  --public-health-url https://z.aibj.cc/api/v1/settings/public
 ```
 
 备份成功后、切换程序前，脚本将版本、源码 commit、旧/新程序目录、备份位置、备份 SHA256、版本迁移指纹和数据库迁移指纹原子写入并持久化到 `/opt/sub2api/last-deployment.json`。记录包含递增的 `attempt`、`failed_phase`、`auto_rollback`、`rollback_reason`、健康版本和备份信息，并在每个关键阶段继续原子更新。记录只保存备份路径、校验和等定位信息，不保存密钥或命令输出。部署脚本会实际读取备份旁车 `.sha256`，再分块重算备份文件，摘要不一致即视为备份失败。

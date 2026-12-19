@@ -196,13 +196,16 @@ def deployment_lock(path):
             lock.close()
 
 
-def _health_urls(url):
+def _health_urls(url, *, allow_public=False):
     parsed = urlsplit(str(url))
     if parsed.scheme not in {'http', 'https'} or parsed.username or parsed.password or parsed.query or parsed.fragment:
         raise ValueError('health URL must be a direct HTTP(S) URL without credentials or query parameters')
     suffix = '/api/v1/settings/public'
-    if parsed.hostname not in {'127.0.0.1', 'localhost', '::1'}:
+    loopback = parsed.hostname in {'127.0.0.1', 'localhost', '::1'}
+    if not loopback and not allow_public:
         raise ValueError('health URL must use a loopback host')
+    if allow_public and not loopback and parsed.scheme != 'https':
+        raise ValueError('public health URL must use HTTPS')
     if parsed.path.rstrip('/') not in {'', suffix}:
         raise ValueError('health URL must use the root or fixed settings path')
     base = urlunsplit((parsed.scheme, parsed.netloc, '', '', '')).rstrip('/')
@@ -227,8 +230,8 @@ def _health_json(url, timeout=3):
         return int(response.status), _json.loads(body.decode('utf-8'))
 
 
-def health(url, version):
-    urls = _health_urls(url)
+def health(url, version, *, allow_public=False):
+    urls = _health_urls(url, allow_public=allow_public)
     for _ in range(45):
         try:
             status, liveness = _health_json(urls[0])
@@ -247,6 +250,13 @@ def health(url, version):
             pass
         time.sleep(1)
     return False
+
+
+def release_health(args, version):
+    if not health(args.health_url, version):
+        return False
+    public_url = getattr(args, 'public_health_url', None)
+    return not public_url or health(public_url, version, allow_public=True)
 
 
 def _next_attempt(root):
@@ -468,7 +478,7 @@ def _automatic_rollback(root, record, previous, target, releases, args, migratio
         record['rollback_health_version'] = previous_manifest['version']
         _persist_failure(root, record)
         run(['systemctl', 'start', args.service])
-        if not health(args.health_url, previous_manifest['version']):
+        if not release_health(args, previous_manifest['version']):
             raise RuntimeError('previous release health check failed')
         record['phase'] = 'rolled_back'
         _persist_failure(root, record)
@@ -514,6 +524,8 @@ def deploy(args):
         for path in stage.rglob('*'):
             path.chmod(0o755 if path.is_dir() or path.name == 'sub2api' else 0o644)
         stage.chmod(0o755)
+        if getattr(args, 'public_health_url', None):
+            _health_urls(args.public_health_url, allow_public=True)
         active = _service_active(args.service)
         verify_runtime_identity(stage, manifest)
         if active and previous is not None and previous_manifest is not None:
@@ -602,7 +614,7 @@ def deploy(args):
             record['health_version'] = manifest['version']
             record_deployment(root, record)
             run(['systemctl', 'start', args.service])
-            if not health(args.health_url, manifest['version']):
+            if not release_health(args, manifest['version']):
                 raise RuntimeError('release health check failed')
             record['migration_signature_after'] = migration_signature(args.database)
             record['phase'] = 'completed'
@@ -679,7 +691,7 @@ def rollback(args):
         record_deployment(root, record)
         run(['systemctl', 'start', args.service])
         record['health_version'] = previous_manifest['version']
-        if not health(args.health_url, previous_manifest['version']):
+        if not release_health(args, previous_manifest['version']):
             raise RuntimeError('previous release health check failed')
         record['phase'] = 'rollback_completed'
         record_deployment(root, record)
@@ -705,6 +717,7 @@ def build_parser():
     parser.add_argument('--root', default='/opt/sub2api')
     parser.add_argument('--service', default='sub2api.service')
     parser.add_argument('--health-url', default='http://127.0.0.1:8080/api/v1/settings/public')
+    parser.add_argument('--public-health-url', help='optional public HTTPS settings endpoint checked after local health')
     return parser
 
 

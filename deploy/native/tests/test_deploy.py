@@ -71,6 +71,17 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 deploy._health_urls(url)
 
+    def test_public_health_urls_require_https_when_enabled(self):
+        self.assertEqual(deploy._health_urls(
+            'https://z.aibj.cc/api/v1/settings/public', allow_public=True
+        ), [
+            'https://z.aibj.cc/health',
+            'https://z.aibj.cc/setup/status',
+            'https://z.aibj.cc/api/v1/settings/public',
+        ])
+        with self.assertRaisesRegex(ValueError, 'HTTPS'):
+            deploy._health_urls('http://z.aibj.cc/api/v1/settings/public', allow_public=True)
+
     def test_runtime_identity_reads_embedded_version_and_commit(self):
         with tempfile.TemporaryDirectory() as directory:
             binary = Path(directory) / 'sub2api'
