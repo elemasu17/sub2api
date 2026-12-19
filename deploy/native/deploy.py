@@ -213,7 +213,16 @@ def _health_urls(url, *, allow_public=False):
 
 
 def _health_json(url, timeout=3):
-    request = urllib.request.Request(url, headers={'Accept': 'application/json'}, method='GET')
+    request = urllib.request.Request(
+        url,
+        headers={
+            'Accept': 'application/json',
+            # Some production edge protections reject urllib's default empty
+            # user agent even for an otherwise public health endpoint.
+            'User-Agent': 'sub2api-deploy-health/1',
+        },
+        method='GET',
+    )
     opener = urllib.request.build_opener(urllib.request.HTTPRedirectHandler())
     # A redirect handler that returns None is still followed by urllib's default
     # handler in some Python versions. Use a private opener with an explicit

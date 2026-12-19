@@ -82,6 +82,35 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'HTTPS'):
             deploy._health_urls('http://z.aibj.cc/api/v1/settings/public', allow_public=True)
 
+    def test_health_request_has_explicit_user_agent_for_public_edges(self):
+        captured = {}
+
+        class Response:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def read(self, _limit):
+                return b'{"status":"ok"}'
+
+        class Opener:
+            def open(self, request, timeout):
+                captured['request'] = request
+                captured['timeout'] = timeout
+                return Response()
+
+        with patch.object(deploy.urllib.request, 'build_opener', return_value=Opener()):
+            status, payload = deploy._health_json('https://z.aibj.cc/health', timeout=7)
+
+        self.assertEqual(status, 200)
+        self.assertEqual(payload, {'status': 'ok'})
+        self.assertEqual(captured['request'].get_header('User-agent'), 'sub2api-deploy-health/1')
+        self.assertEqual(captured['timeout'], 7)
+
     def test_runtime_identity_reads_embedded_version_and_commit(self):
         with tempfile.TemporaryDirectory() as directory:
             binary = Path(directory) / 'sub2api'
