@@ -803,6 +803,7 @@ func TestEmbeddedFrontendBypassesBareVideoAPIRoutes(t *testing.T) {
 
 func TestEmbeddedFrontendBypassesBareAPIAliases(t *testing.T) {
 	for _, path := range []string{
+		"/ready",
 		"/chat/completions",
 		"/embeddings",
 		"/messages/count_tokens",
