@@ -3,7 +3,13 @@
  * Base client with interceptors for authentication, token refresh, and error handling
  */
 
-import axios, { AxiosInstance, AxiosError, InternalAxiosRequestConfig, AxiosResponse } from 'axios'
+import axios, {
+  AxiosInstance,
+  AxiosError,
+  AxiosRequestConfig,
+  InternalAxiosRequestConfig,
+  AxiosResponse
+} from 'axios'
 import type { ApiResponse } from '@/types'
 import { getLocale } from '@/i18n'
 import {
@@ -26,6 +32,85 @@ export const apiClient: AxiosInstance = axios.create({
     'Content-Type': 'application/json'
   }
 })
+
+export interface RetriableGetOptions {
+  /** Number of retries after the initial request. */
+  retries?: number
+  /** Delay before the first retry. Later retries use exponential backoff. */
+  retryDelayMs?: number
+  /** Abort the request and any pending backoff delay. */
+  signal?: AbortSignal
+}
+
+function isRequestCancelled(error: unknown): boolean {
+  if (axios.isCancel(error)) return true
+  if (!error || typeof error !== 'object') return false
+  const candidate = error as { name?: unknown; code?: unknown }
+  return candidate.name === 'AbortError' || candidate.code === 'ERR_CANCELED'
+}
+
+function getErrorStatus(error: unknown): number | undefined {
+  if (!error || typeof error !== 'object') return undefined
+  const candidate = error as {
+    status?: unknown
+    response?: { status?: unknown }
+  }
+  const status = candidate.status ?? candidate.response?.status
+  return typeof status === 'number' ? status : undefined
+}
+
+export function isTransientGetError(error: unknown): boolean {
+  if (isRequestCancelled(error)) return false
+  const status = getErrorStatus(error)
+  if (status === 0 || status === 408 || status === 425 || status === 429) return true
+  if (status !== undefined) return status >= 500 && status <= 599
+  if (!error || typeof error !== 'object') return false
+  const code = (error as { code?: unknown }).code
+  return code === 'ERR_NETWORK' || code === 'ECONNABORTED' || code === 'ETIMEDOUT'
+}
+
+function waitBeforeRetry(delayMs: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(signal.reason ?? new DOMException('The operation was aborted', 'AbortError'))
+  }
+
+  return new Promise((resolve, reject) => {
+    let abort = () => undefined
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', abort)
+      resolve()
+    }, Math.max(0, delayMs))
+    abort = () => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', abort)
+      reject(signal?.reason ?? new DOMException('The operation was aborted', 'AbortError'))
+    }
+    signal?.addEventListener('abort', abort, { once: true })
+  })
+}
+
+/**
+ * Execute a GET with bounded retries for transient transport/server failures.
+ * POST/PUT/DELETE calls intentionally remain single-shot to avoid replaying mutations.
+ */
+export async function getWithRetry<T>(
+  url: string,
+  config?: AxiosRequestConfig,
+  options: RetriableGetOptions = {}
+): Promise<AxiosResponse<T>> {
+  const retries = Math.max(0, Math.floor(options.retries ?? 2))
+  const retryDelayMs = Math.max(0, options.retryDelayMs ?? 250)
+  const signal = (options.signal ?? config?.signal) as AbortSignal | undefined
+
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await apiClient.get<T>(url, { ...config, signal })
+    } catch (error) {
+      if (attempt >= retries || !isTransientGetError(error)) throw error
+      await waitBeforeRetry(retryDelayMs * 2 ** attempt, signal)
+    }
+  }
+}
 
 // ==================== Request Interceptor ====================
 
