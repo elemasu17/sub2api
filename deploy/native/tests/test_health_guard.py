@@ -277,6 +277,12 @@ class GuardTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("digest", reason)
 
+    def test_root_guard_unit_allows_fixed_postgres_reader(self):
+        unit = (MODULE.parent / "sub2api-health-guard.service").read_text()
+        self.assertNotIn("NoNewPrivileges=true", unit)
+        self.assertIn("ExecStart=/usr/local/sbin/sub2api-health-guard run", unit)
+        self.assertIn("ReadWritePaths=/var/lib/sub2api/health-guard /run/lock", unit)
+
     def test_probe_config_rejects_credentials_query_and_fragment(self):
         for url in (
             "http://user:pass@127.0.0.1:8080/health",
