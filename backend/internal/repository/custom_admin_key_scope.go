@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -23,6 +24,28 @@ func (r *accountRepository) ScopedAdminList(ctx context.Context, p pagination.Pa
 	if principal == nil {
 		return nil, 0, fmt.Errorf("缺少受限身份")
 	}
+	if !principal.Policy.RequireCompleteGroupRead {
+		return r.scopedAdminList(ctx, principal, p, platform, kind, status, search, groupID)
+	}
+	// Count, the page, memberships and both optional projections must see the
+	// same authorization snapshot, even if a binding changes after Count.
+	tx, err := r.client.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	txctx := dbent.NewTxContext(ctx, tx)
+	rows, total, err := r.accountTransactionScope(txctx).scopedAdminList(txctx, principal, p, platform, kind, status, search, groupID)
+	if err != nil {
+		return nil, 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, 0, err
+	}
+	return rows, total, nil
+}
+
+func (r *accountRepository) scopedAdminList(ctx context.Context, principal *adminaccess.Principal, p pagination.PaginationParams, platform, kind, status, search string, groupID int64) ([]service.Account, int64, error) {
 	readPolicy := principal.Policy
 	if groupID > 0 {
 		readPolicy.Rules = nil
@@ -85,6 +108,12 @@ func (r *accountRepository) ScopedAdminList(ctx context.Context, p pagination.Pa
 		groups, e := r.loadAccountGroupIDs(ctx, row.ID)
 		if e != nil {
 			return nil, 0, e
+		}
+		// Fail closed if the SQL scope and the policy ever disagree.
+		if readPolicy.RequireCompleteGroupRead && !readPolicy.AllowsAccount("accounts.read", adminaccess.Account{
+			ID: row.ID, GroupIDs: groups, Type: row.Type, Platform: row.Platform,
+		}) {
+			return nil, 0, fmt.Errorf("账户分组与读取范围不一致")
 		}
 		var rawMapping map[string]any
 		mapping := map[string]string{}
@@ -172,6 +201,31 @@ func (r *accountRepository) ScopedAdminList(ctx context.Context, p pagination.Pa
 	return accounts, int64(total), nil
 }
 
+// Snapshot refreshes may finish long after the handler checked the account.
+// Recheck the current scope under the same locks as the metadata write.
+func checkLockedScopedSnapshot(ctx context.Context, client *dbent.Client, id int64, updates map[string]any) error {
+	if dbent.TxFromContext(ctx) == nil {
+		return fmt.Errorf("受限快照写入需要数据库事务")
+	}
+	row, err := client.Account.Query().Where(dbaccount.IDEQ(id), dbaccount.DeletedAtIsNil()).
+		Select(dbaccount.FieldID, dbaccount.FieldPlatform, dbaccount.FieldType).ForUpdate().Only(ctx)
+	if err != nil {
+		return translatePersistenceError(err, service.ErrAccountNotFound, nil)
+	}
+	groups, err := client.AccountGroup.Query().Where(dbaccountgroup.AccountIDEQ(id)).ForUpdate().All(ctx)
+	if err != nil {
+		return err
+	}
+	a := adminaccess.Account{ID: id, Platform: row.Platform, Type: row.Type}
+	for _, g := range groups {
+		a.GroupIDs = append(a.GroupIDs, g.GroupID)
+	}
+	if !service.CanWriteScopedAccountSnapshot(ctx, a, updates) {
+		return service.ErrAccountNotFound
+	}
+	return nil
+}
+
 // ScopedAdminCommitted 提交后按实际操作删除或更新缓存，避免对已删除账户读取快照。
 func (r *accountRepository) ScopedAdminCommitted(ctx context.Context, id int64, deleted bool) {
 	if deleted {
@@ -223,6 +277,10 @@ func (r *accountRepository) scopedAdminBindGroups(ctx context.Context, accountID
 
 // scopedAdminAccountPredicates 保证读取和导入候选查询使用相同的范围语义。
 func scopedAdminAccountPredicates(policy adminaccess.Policy, permission string) []dbpredicate.Account {
+	boundary := policy.CompleteGroupReadIDs()
+	if policy.RequireCompleteGroupRead && len(boundary) == 0 {
+		return nil
+	}
 	alternatives := []dbpredicate.Account{}
 	for _, rule := range policy.RulesFor(permission) {
 		if len(rule.AccountTypes) == 0 {
@@ -247,6 +305,11 @@ func scopedAdminAccountPredicates(policy adminaccess.Policy, permission string) 
 				continue
 			}
 			terms = append(terms, dbaccount.Or(groups...))
+		}
+		if policy.RequireCompleteGroupRead {
+			// The action predicate above already requires a matching membership.
+			// Check all other memberships independently of any list group filter.
+			terms = append(terms, dbaccount.Not(dbaccount.HasAccountGroupsWith(dbaccountgroup.GroupIDNotIn(boundary...))))
 		}
 		alternatives = append(alternatives, dbaccount.And(terms...))
 	}

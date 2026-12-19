@@ -70,6 +70,8 @@ export default {
   "revokeConfirm": "Permanently revoking “{name}” cannot be undone. Continue?",
   "deleteConfirm": "Delete the key record “{name}”? This removes it from the list only. Historical operation records are retained.",
   "legacy": "Legacy full-access key (migration to scoped keys recommended)",
+  "completeGroupReadHint": "Strict group read is enabled. This key can access an OpenAI OAuth account only when it has read access to every group the account belongs to.",
+  "completeGroupReadFullAccessBlocked": "Keys with strict group read enabled cannot be switched to full access here.",
   "fullAccessLabel": "Full access (legacy administrator key compatibility)",
   "fullAccessWarning": "This key can access all administrative resources, read sensitive data, and change account and financial settings, including future administrative endpoints. Group, platform, account type, and operation rules no longer restrict this key. Endpoints requiring an administrator browser session or step-up verification keep those requirements.",
   "rulesSuspended": "Resource rules are suspended and resume when full access is disabled. Expiration, IP restrictions, rate limits, and auditing remain active.",
@@ -126,6 +128,10 @@ export default {
       "label": "Refresh caller-provided OpenAI tokens (returns tokens; selected proxy allowed)",
       "category": "OAuth"
     },
+    "openai_doauth_dauthorize": {
+      "label": "Authorize OpenAI OAuth and verify the session subscription (fixed local callback only)",
+      "category": "OAuth"
+    },
     "accounts_dread": {
       "label": "Read accounts (redacted)",
       "category": "Accounts"
@@ -162,8 +168,24 @@ export default {
       "label": "Refresh OAuth credentials",
       "category": "Accounts"
     },
+    "accounts_dtest": {
+      "label": "Test the OpenAI OAuth account connection (returns the result without restoring account status)",
+      "category": "Accounts"
+    },
+    "accounts_dcodex-auth-recovery": {
+      "label": "Restore the original account and its scheduling with managed 401 proof",
+      "category": "Accounts"
+    },
     "accounts_drecover": {
       "label": "Clear account errors and rate-limit state",
+      "category": "Accounts"
+    },
+    "accounts_dpool-policy": {
+      "label": "View and apply managed account pool restrictions and ordering hints",
+      "category": "Accounts"
+    },
+    "accounts_dpool-review": {
+      "label": "Approve lifting managed account pool model-family restrictions",
       "category": "Accounts"
     },
     "accounts_ddelete": {

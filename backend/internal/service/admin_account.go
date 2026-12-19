@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
@@ -53,7 +54,15 @@ func (s *adminServiceImpl) ListOpenAISchedulableAccountsForSchedulerScore(ctx co
 }
 
 func (s *adminServiceImpl) GetAccount(ctx context.Context, id int64) (*Account, error) {
-	return s.accountRepo.GetByID(ctx, id)
+	a, err := s.accountRepo.GetByID(ctx, id)
+	if err == nil {
+		if p := adminaccess.FromContext(ctx); p != nil && p.Policy.RequireCompleteGroupRead {
+			if err := scopedAccountAccess(ctx, s.accountRepo, a, "accounts.read", false); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return a, err
 }
 
 func (s *adminServiceImpl) GetAccountsByIDs(ctx context.Context, ids []int64) ([]*Account, error) {
@@ -66,6 +75,13 @@ func (s *adminServiceImpl) GetAccountsByIDs(ctx context.Context, ids []int64) ([
 		return nil, fmt.Errorf("failed to get accounts by IDs: %w", err)
 	}
 
+	if p := adminaccess.FromContext(ctx); p != nil && p.Policy.RequireCompleteGroupRead {
+		for _, a := range accounts {
+			if err := scopedAccountAccess(ctx, s.accountRepo, a, "accounts.read", false); err != nil {
+				return nil, err
+			}
+		}
+	}
 	return accounts, nil
 }
 

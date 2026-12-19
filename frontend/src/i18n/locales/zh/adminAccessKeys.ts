@@ -70,6 +70,8 @@ export default {
   "revokeConfirm": "永久撤销“{name}”后无法恢复，是否继续？",
   "deleteConfirm": "确定删除“{name}”的密钥记录？删除只是从列表移除，历史操作记录仍会继续保留。",
   "legacy": "旧版全权密钥兼容区（建议迁移到受限密钥）",
+  "completeGroupReadHint": "严格组读取已启用。此密钥仅在拥有 OpenAI OAuth 账户所有所属分组的读取权限时才能访问该账户。",
+  "completeGroupReadFullAccessBlocked": "启用严格组读取的密钥无法在此切换为全权访问。",
   "fullAccessLabel": "全权访问（兼容旧版管理员 Key）",
   "fullAccessWarning": "开启后，此密钥可访问全部管理资源、读取敏感数据并修改账户和财务配置；未来新增的管理接口也将允许访问。分组、平台、账户类型和操作规则不再限制此密钥。仅限管理员登录会话及二次验证的接口仍遵循原要求。",
   "rulesSuspended": "资源规则已暂停，关闭全权访问后恢复；有效期、IP 限制、限流和审计继续生效。",
@@ -126,6 +128,10 @@ export default {
       "label": "刷新调用方提供的 OpenAI 令牌（返回令牌，可使用所选代理）",
       "category": "OAuth"
     },
+    "openai_doauth_dauthorize": {
+      "label": "发起、完成 OpenAI OAuth 授权及核验会话订阅（仅固定本机回调）",
+      "category": "OAuth"
+    },
     "accounts_dread": {
       "label": "查看账户（脱敏）",
       "category": "账户"
@@ -162,8 +168,24 @@ export default {
       "label": "刷新 OAuth 凭证",
       "category": "账户"
     },
+    "accounts_dtest": {
+      "label": "测试 OpenAI OAuth 账户连接（仅结果，不恢复状态）",
+      "category": "账户"
+    },
+    "accounts_dcodex-auth-recovery": {
+      "label": "按受管 401 证明恢复原账户及调度",
+      "category": "账户"
+    },
     "accounts_drecover": {
       "label": "清除账户错误与限流状态",
+      "category": "账户"
+    },
+    "accounts_dpool-policy": {
+      "label": "查看和执行受管号池限制与排序提示",
+      "category": "账户"
+    },
+    "accounts_dpool-review": {
+      "label": "批准解除受管号池模型族限制",
       "category": "账户"
     },
     "accounts_ddelete": {

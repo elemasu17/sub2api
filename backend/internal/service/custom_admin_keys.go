@@ -168,6 +168,15 @@ func (s *SettingService) UpdateScopedAdminKey(ctx context.Context, id string, in
 	if item.RevokedAt != nil {
 		return nil, ErrScopedAdminKeyNotFound
 	}
+	if item.Policy.RequireCompleteGroupRead && !in.Policy.RequireCompleteGroupRead {
+		if in.Enabled {
+			return nil, infraerrors.BadRequest("INVALID_ADMIN_KEY_POLICY", "不能取消完整分组读取限制")
+		}
+		// A legacy client can disable the key, but cannot replace its policy
+		// or other security settings while omitting the strict flag.
+		in = item.ScopedAdminKeyInput
+		in.Enabled = false
+	}
 	if in.Policy.FullAccess && !item.Policy.FullAccess && !in.ConfirmFullAccess {
 		return nil, infraerrors.BadRequest("ADMIN_KEY_FULL_ACCESS_CONFIRMATION_REQUIRED", "开启全权访问需要显式确认")
 	}
@@ -249,6 +258,9 @@ func (s *SettingService) AuthenticateScopedAdminKey(ctx context.Context, key, ip
 		return nil, ErrScopedAdminKeyInvalid
 	}
 	if !verifyScopedAdminKey(key, item.Hash) {
+		return nil, ErrScopedAdminKeyInvalid
+	}
+	if item.Policy.RequireCompleteGroupRead && adminaccess.ValidatePolicy(item.Policy) != nil {
 		return nil, ErrScopedAdminKeyInvalid
 	}
 	if !item.Enabled || item.RevokedAt != nil || (item.ExpiresAt != nil && !item.ExpiresAt.After(time.Now())) || !scopedAdminIPAllowed(item.AllowedIPs, ip) {
