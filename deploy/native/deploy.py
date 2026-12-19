@@ -420,27 +420,38 @@ def _automatic_rollback(root, record, previous, target, releases, args, migratio
     # A rollback is allowed to mutate current only while this operation still
     # owns both the durable record and the current link. This protects a later
     # release from a delayed failure path in an earlier release.
-    if not _record_is_current(root, record) or not _current_is_target(root, target, releases):
+    if not _current_is_target(root, target, releases):
         return False
+    if not _record_is_current(root, record):
+        # A record write may fail after current was atomically switched. The
+        # deployment lock and current target still identify this operation when
+        # no newer durable record exists. A different recorded target means a
+        # later deployment owns the link, so the stale rollback must stop.
+        try:
+            saved = json.loads((Path(root) / 'last-deployment.json').read_text())
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            saved = None
+        if saved is not None:
+            return False
     before = record.get('migration_signature_before')
     target_fingerprint = record.get('migration_fingerprint')
     previous_fingerprint = record.get('previous_migration_fingerprint')
     if not target_fingerprint or not previous_fingerprint or target_fingerprint != previous_fingerprint:
         record['rollback_reason'] = 'release migration fingerprint changed or is unavailable; automatic code rollback is forbidden'
         if _record_is_current(root, record):
-            record_deployment(root, record)
+            _persist_failure(root, record)
         return False
     if previous is None or before is None:
         record['rollback_reason'] = 'previous release or pre-deploy migration signature is unavailable'
         if _record_is_current(root, record):
-            record_deployment(root, record)
+            _persist_failure(root, record)
         return False
     try:
         previous_manifest = verify_installed_release(previous, releases)
     except Exception as error:
         record['rollback_reason'] = 'previous release is not verifiable: ' + str(error)
         if _record_is_current(root, record):
-            record_deployment(root, record)
+            _persist_failure(root, record)
         return False
     try:
         if not _record_is_current(root, record) or not _current_is_target(root, target, releases):
@@ -455,12 +466,12 @@ def _automatic_rollback(root, record, previous, target, releases, args, migratio
             record['rollback_reason'] = 'migration signature unchanged after failed activation'
         record['phase'] = 'rollback_activated'
         record['rollback_health_version'] = previous_manifest['version']
-        record_deployment(root, record)
+        _persist_failure(root, record)
         run(['systemctl', 'start', args.service])
         if not health(args.health_url, previous_manifest['version']):
             raise RuntimeError('previous release health check failed')
         record['phase'] = 'rolled_back'
-        record_deployment(root, record)
+        _persist_failure(root, record)
         return True
     except BaseException as error:
         record['auto_rollback'] = True
@@ -474,7 +485,7 @@ def _automatic_rollback(root, record, previous, target, releases, args, migratio
         except Exception:
             record['service_stop_state'] = 'unknown'
         if _record_is_current(root, record):
-            record_deployment(root, record)
+            _persist_failure(root, record)
         return False
 
 
