@@ -6,6 +6,8 @@
 
 服务器入口登记和生产、测试边界见 [RELEASE.md 的服务器登记](RELEASE.md#0-服务器登记)。测试机只能用于隔离演练，测试结果必须回填集成总账，不能替代生产回读。
 
+每次 Sub2API 程序变更都必须先按 [发布前测试门禁](RELEASE.md#01-发布前测试门禁) 在测试机部署和验收。测试结束后停止 `sub2api.service`、PostgreSQL 和 Redis，并回读服务状态。测试机资源有限，不能把测试完成后的服务留在运行状态。
+
 ## 目录与权限
 
 - `/opt/sub2api/releases/<version>`：部署用户/root 持有，服务用户只读；程序与 resources 必须成套。
