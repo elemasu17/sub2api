@@ -30,9 +30,9 @@
      --sha256 "$expected_sha256" --database sub2api
    ```
 
-   `archive` 为服务器上归档的绝对路径，`expected_sha256` 为可信构建端记录的摘要。脚本校验包后停止应用，生成维护窗口加密备份，切换 `current`，启动服务并检查版本。已经正确解包的同摘要 staged release 会复用。 [部署脚本](deploy.py)
+   `archive` 为服务器上归档的绝对路径，`expected_sha256` 为可信构建端记录的摘要。脚本校验包、候选二进制版本和当前旧版本身份后，在旧版本仍服务时生成加密备份。只有恢复条件满足后才停止应用，切换 `current`，启动服务并检查版本。已经正确解包的同摘要 staged release 会复用。 [部署脚本](deploy.py)
 2. 核对 `/opt/sub2api/last-deployment.json` 的 `phase` 为 `completed`，版本、提交和目标目录与计划一致，且 `backup` 指向有效的加密备份。记录还应包含 `attempt`、`failed_phase`、`auto_rollback`、`rollback_reason`、健康版本和备份信息。涉及迁移时，确认预期迁移在 `schema_migrations` 中。检查 `systemctl is-active sub2api.service`、公开接口 `/api/v1/settings/public` 的版本、启动日志及本次改动涉及的功能。
-3. 新程序启动或健康检查失败时，脚本先记录失败现场并停止服务。自动回滚切换前会再次核对发布记录所有权和 `current` 仍指向本次 `target_release`，防止迟到回滚覆盖后续发布。只有前后版本具有相同且有效的 `migration_fingerprint`、数据库迁移签名前后相同，且记录中的 `previous_release` 位于 releases 直属目录、文件清单和摘要均可验证时，脚本才会原子切回旧版本，启动旧服务并再次健康检查。跨迁移发布、迁移指纹缺失、迁移签名变化、旧版本无法验证或旧版本健康失败时禁止自动代码回滚，保留停服现场，并按记录的备份恢复流程处理。
+3. 新程序启动或健康检查失败时，脚本先停止失败版本，再核对发布记录所有权和 `current` 仍指向本次 `target_release`，原子切回经过验证的旧版本，启动旧服务并再次健康检查。能够停服的发布在停服前必须确认旧版本存在、候选二进制和 manifest 身份一致、前后版本具有相同且有效的 `migration_fingerprint`，并且部署前数据库迁移签名可读取。迁移指纹变化或缺失的发布在停服前拒绝执行，避免进入无法安全回滚的维护窗口。回滚时数据库迁移签名变化或暂时不可读会写入记录，但不会阻止相同迁移指纹的旧版本恢复。只有旧版本无法验证、旧版本启动失败或健康检查失败时才进入人工恢复状态，脚本不会为了记录失败而再次主动停止服务。
 4. 可以显式回滚到最近一次记录的 `previous_release`。
 
    ```sh

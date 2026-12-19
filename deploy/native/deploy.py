@@ -20,6 +20,9 @@ from urllib.parse import urlsplit, urlunsplit
 
 
 VERSION_RE = re.compile(r'[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?')
+RUNTIME_VERSION_RE = re.compile(
+    r'Sub2API\s+(?P<version>[^\s]+)\s+\(commit:\s*(?P<commit>[^,\s]+),'
+)
 SHA256_RE = re.compile(r'[a-f0-9]{64}')
 HASH_BLOCK_SIZE = 1024 * 1024
 DEPLOY_LOCK_PATH = '/run/lock/sub2api-deploy.lock'
@@ -94,6 +97,41 @@ def verify_installed_release(release, releases):
     if resolved.parent != releases:
         raise ValueError('release is outside the release directory')
     return _validate_manifest(resolved)
+
+
+def runtime_identity(release):
+    """Read the version embedded in a release binary without starting the server."""
+    binary = Path(release) / 'sub2api'
+    if not binary.is_file() or binary.is_symlink():
+        raise ValueError('release binary is missing')
+    try:
+        result = subprocess.run(
+            [str(binary), '--version'],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        raise ValueError('release binary version probe failed') from None
+    if result.returncode != 0:
+        raise ValueError('release binary version probe failed')
+    output = (result.stdout or b'') + (result.stderr or b'')
+    match = RUNTIME_VERSION_RE.search(output[:16 * 1024].decode('utf-8', errors='replace'))
+    if not match:
+        raise ValueError('release binary did not report a recognized version')
+    return {'version': match.group('version'), 'commit': match.group('commit')}
+
+
+def verify_runtime_identity(release, manifest):
+    identity = runtime_identity(release)
+    if identity['version'] != manifest.get('version') or identity['commit'] != manifest.get('commit'):
+        raise ValueError(
+            'release binary identity does not match manifest '
+            f"(binary {identity['version']} {identity['commit']}, "
+            f"manifest {manifest.get('version')} {manifest.get('commit')})"
+        )
+    return identity
 
 
 def migration_signature(database):
@@ -362,6 +400,22 @@ def _service_active(service):
     return subprocess.run(['systemctl', 'is-active', '--quiet', service]).returncode == 0
 
 
+def _validate_recovery_preconditions(previous, previous_manifest, manifest, active, before):
+    """Refuse to stop an active service unless this release can roll back."""
+    if not active:
+        return
+    if previous is None or previous_manifest is None:
+        raise RuntimeError('active service has no verified previous release; refusing to stop')
+    target_fingerprint = _migration_fingerprint(manifest)
+    previous_fingerprint = _migration_fingerprint(previous_manifest)
+    if not target_fingerprint or not previous_fingerprint:
+        raise RuntimeError('release migration fingerprint is missing or invalid; refusing to stop')
+    if target_fingerprint != previous_fingerprint:
+        raise RuntimeError('release migration fingerprint changed; refusing to stop without a migration-aware rollout')
+    if not before:
+        raise RuntimeError('database migration signature is unavailable; refusing to stop')
+
+
 def _automatic_rollback(root, record, previous, target, releases, args, migration_after):
     # A rollback is allowed to mutate current only while this operation still
     # owns both the durable record and the current link. This protects a later
@@ -376,8 +430,8 @@ def _automatic_rollback(root, record, previous, target, releases, args, migratio
         if _record_is_current(root, record):
             record_deployment(root, record)
         return False
-    if previous is None or before is None or migration_after != before:
-        record['rollback_reason'] = 'migration signature changed or could not be proven unchanged'
+    if previous is None or before is None:
+        record['rollback_reason'] = 'previous release or pre-deploy migration signature is unavailable'
         if _record_is_current(root, record):
             record_deployment(root, record)
         return False
@@ -393,7 +447,12 @@ def _automatic_rollback(root, record, previous, target, releases, args, migratio
             return False
         activate(previous, Path(args.root) / 'current')
         record['auto_rollback'] = True
-        record['rollback_reason'] = 'migration signature unchanged after failed activation'
+        if migration_after is None:
+            record['rollback_reason'] = 'migration signature after failure was unavailable; release migration fingerprint was unchanged'
+        elif migration_after != before:
+            record['rollback_reason'] = 'database migration signature changed; release migration fingerprint was unchanged'
+        else:
+            record['rollback_reason'] = 'migration signature unchanged after failed activation'
         record['phase'] = 'rollback_activated'
         record['rollback_health_version'] = previous_manifest['version']
         record_deployment(root, record)
@@ -407,12 +466,13 @@ def _automatic_rollback(root, record, previous, target, releases, args, migratio
         record['auto_rollback'] = True
         record['rollback_reason'] = 'previous release rollback failed: ' + (str(error) or 'unknown error')
         record['phase'] = 'rollback_failed'
-        record['service_stop_state'] = 'unknown'
+        # Never stop the service again on the recovery path. If the old
+        # release failed to start, preserve that fact for the operator instead
+        # of turning a recovery failure into an intentional outage.
         try:
-            run(['systemctl', 'stop', args.service])
-            record['service_stop_state'] = 'stopped'
-        except Exception as stop_error:
-            record['service_stop_error'] = str(stop_error) or 'unknown error'
+            record['service_stop_state'] = 'active' if _service_active(args.service) else 'stopped'
+        except Exception:
+            record['service_stop_state'] = 'unknown'
         if _record_is_current(root, record):
             record_deployment(root, record)
         return False
@@ -443,28 +503,16 @@ def deploy(args):
         for path in stage.rglob('*'):
             path.chmod(0o755 if path.is_dir() or path.name == 'sub2api' else 0o644)
         stage.chmod(0o755)
-        before = migration_signature(args.database)
         active = _service_active(args.service)
+        verify_runtime_identity(stage, manifest)
+        if active and previous is not None and previous_manifest is not None:
+            verify_runtime_identity(previous, previous_manifest)
+        before = migration_signature(args.database)
+        _validate_recovery_preconditions(previous, previous_manifest, manifest, active, before)
         try:
-            run(['systemctl', 'stop', args.service])
-        except BaseException as error:
-            record = {
-                'attempt': _next_attempt(root), 'version': manifest['version'], 'commit': manifest.get('commit'),
-                'started_at': dt.datetime.now(dt.timezone.utc).isoformat(),
-                'previous_release': str(previous) if previous else None,
-                'target_release': str(target), 'backup': None, 'backup_info': None,
-                'migration_signature_before': before,
-                'migration_fingerprint': _migration_fingerprint(manifest),
-                'previous_migration_fingerprint': _migration_fingerprint(previous_manifest) if previous_manifest else None,
-                'failed_phase': 'stop', 'auto_rollback': False,
-                'rollback_reason': 'service stop failed: ' + (str(error) or 'unknown error'),
-                'phase': 'stop_failed', 'staged_release_reused': reused_stage,
-            }
-            record['service_restore'] = _restore_service(args.service, active)
-            _persist_failure(root, record)
-            raise RuntimeError('service stop failed; previous service restore was attempted') from None
-        try:
-            backup, backup_sha256 = _backup_reference(run(['/usr/local/sbin/sub2api-backup', '--quiesce', '--label', 'before-release']))
+            # Take the backup while the known-good release is still serving.
+            # The short stop/start window is reserved for the release switch.
+            backup, backup_sha256 = _backup_reference(run(['/usr/local/sbin/sub2api-backup', '--label', 'before-release']))
         except BaseException as error:
             reason = 'backup failed: ' + str(error)
             record = {
@@ -476,9 +524,29 @@ def deploy(args):
                 'failed_phase': 'backup', 'auto_rollback': False, 'rollback_reason': reason,
                 'phase': 'backup_failed', 'staged_release_reused': reused_stage,
             }
-            record['service_restore'] = _restore_service(args.service, active)
+            record['service_restore'] = {'state': 'still_active' if active else 'was_inactive'}
             _persist_failure(root, record)
             raise RuntimeError(reason) from None
+
+        try:
+            run(['systemctl', 'stop', args.service])
+        except BaseException as error:
+            record = {
+                'attempt': _next_attempt(root), 'version': manifest['version'], 'commit': manifest.get('commit'),
+                'started_at': dt.datetime.now(dt.timezone.utc).isoformat(),
+                'previous_release': str(previous) if previous else None,
+                'target_release': str(target), 'backup': backup,
+                'backup_info': {'path': backup, 'sha256': backup_sha256},
+                'migration_signature_before': before,
+                'migration_fingerprint': _migration_fingerprint(manifest),
+                'previous_migration_fingerprint': _migration_fingerprint(previous_manifest) if previous_manifest else None,
+                'failed_phase': 'stop', 'auto_rollback': False,
+                'rollback_reason': 'service stop failed: ' + (str(error) or 'unknown error'),
+                'phase': 'stop_failed', 'staged_release_reused': reused_stage,
+            }
+            record['service_restore'] = _restore_service(args.service, active)
+            _persist_failure(root, record)
+            raise RuntimeError('service stop failed; previous service restore was attempted') from None
 
         try:
             if not target.exists():
@@ -551,7 +619,7 @@ def deploy(args):
                 raise RuntimeError('new release failed and was automatically rolled back') from None
             if not activated and record.get('service_restore', {}).get('state') == 'started':
                 raise RuntimeError('new release failed; previous service was restored; inspect last-deployment.json and backup ' + backup) from None
-            raise RuntimeError('new release failed; service stopped without automatic rollback; inspect last-deployment.json and backup ' + backup) from None
+            raise RuntimeError('new release failed; previous-release recovery did not complete; inspect last-deployment.json and backup ' + backup) from None
         print(json.dumps(record))
     finally:
         # A correctly unpacked stage is intentionally retained for a retry.

@@ -71,6 +71,35 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 deploy._health_urls(url)
 
+    def test_runtime_identity_reads_embedded_version_and_commit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / 'sub2api'
+            binary.write_bytes(b'fake')
+            result = SimpleNamespace(
+                returncode=0,
+                stdout=b'2026-12-19T00:00:00Z INFO Sub2API 1.0.1 (commit: commit-1.0.1, built: now)\n',
+                stderr=b'',
+            )
+            with patch.object(deploy.subprocess, 'run', return_value=result) as process:
+                identity = deploy.runtime_identity(directory)
+            self.assertEqual(identity, {'version': '1.0.1', 'commit': 'commit-1.0.1'})
+            process.assert_called_once()
+            self.assertEqual(process.call_args.args[0][-1], '--version')
+
+    def test_runtime_identity_rejects_binary_manifest_mismatch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / 'sub2api'
+            binary.write_bytes(b'fake')
+            result = SimpleNamespace(
+                returncode=0,
+                stdout=b'Sub2API 1.0.0 (commit: commit-1.0.0, built: now)\n',
+                stderr=b'',
+            )
+            manifest = {'version': '1.0.1', 'commit': 'commit-1.0.1'}
+            with patch.object(deploy.subprocess, 'run', return_value=result):
+                with self.assertRaisesRegex(ValueError, 'does not match manifest'):
+                    deploy.verify_runtime_identity(directory, manifest)
+
     def test_reuses_valid_staged_release(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -121,6 +150,8 @@ class ReleaseTests(unittest.TestCase):
 class DeploymentTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
+        self.runtime_identity_patch = patch.object(deploy, 'verify_runtime_identity', return_value=None)
+        self.runtime_identity_patch.start()
         self.root = Path(self.directory.name)
         self.releases = self.root / 'releases'
         self.releases.mkdir()
@@ -133,6 +164,7 @@ class DeploymentTests(unittest.TestCase):
                                     database='example', service='example.service', health_url='http://localhost')
 
     def tearDown(self):
+        self.runtime_identity_patch.stop()
         self.directory.cleanup()
 
     def _write_release(self, path, version):
@@ -201,8 +233,12 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(record['failed_phase'], 'activated')
         self.assertEqual(record['rollback_health_version'], '1.0.0')
         self.assertEqual(calls.count(['systemctl', 'start', 'example.service']), 2)
+        self.assertLess(
+            calls.index(['/usr/local/sbin/sub2api-backup', '--label', 'before-release']),
+            calls.index(['systemctl', 'stop', 'example.service']),
+        )
 
-    def test_migration_change_keeps_service_stopped(self):
+    def test_database_signature_change_still_rolls_back_when_release_fingerprint_is_unchanged(self):
         stage = self.releases / '.staged-input'
         self._write_release(stage, '1.0.1')
         backup_output = self._backup_output()
@@ -210,16 +246,16 @@ class DeploymentTests(unittest.TestCase):
              patch.object(deploy, 'run', return_value=backup_output), \
              patch.object(deploy.subprocess, 'run', return_value=SimpleNamespace(returncode=0)), \
              patch.object(deploy, 'migration_signature', side_effect=['before', 'after']), \
-             patch.object(deploy, 'health', return_value=False):
-            with self.assertRaisesRegex(RuntimeError, 'without automatic rollback'):
+             patch.object(deploy, 'health', side_effect=[False, True]):
+            with self.assertRaisesRegex(RuntimeError, 'automatically rolled back'):
                 deploy.deploy(self.args)
         record = json.loads((self.root / 'last-deployment.json').read_text())
-        self.assertEqual((self.root / 'current').resolve(), self.new.resolve())
-        self.assertEqual(record['phase'], 'failed_stopped')
-        self.assertFalse(record['auto_rollback'])
-        self.assertIn('changed', record['rollback_reason'])
+        self.assertEqual((self.root / 'current').resolve(), self.old.resolve())
+        self.assertEqual(record['phase'], 'rolled_back')
+        self.assertTrue(record['auto_rollback'])
+        self.assertIn('signature changed', record['rollback_reason'])
 
-    def test_migration_fingerprint_change_forbids_auto_rollback_even_same_db_signature(self):
+    def test_migration_fingerprint_change_is_rejected_before_stop(self):
         stage = self.releases / '.staged-input'
         self._write_release(stage, '1.0.2')
         changed = json.loads((stage / 'manifest.json').read_text())
@@ -237,14 +273,11 @@ class DeploymentTests(unittest.TestCase):
              patch.object(deploy.subprocess, 'run', return_value=SimpleNamespace(returncode=0)), \
              patch.object(deploy, 'migration_signature', side_effect=['same', 'same']), \
              patch.object(deploy, 'health', return_value=False):
-            with self.assertRaisesRegex(RuntimeError, 'without automatic rollback'):
+            with self.assertRaisesRegex(RuntimeError, 'refusing to stop'):
                 deploy.deploy(self.args)
-        saved = json.loads((self.root / 'last-deployment.json').read_text())
-        self.assertFalse(saved['auto_rollback'])
-        self.assertIn('fingerprint', saved['rollback_reason'])
-        self.assertEqual((self.root / 'current').resolve(), (self.releases / '1.0.2').resolve())
+        self.assertFalse((self.root / 'last-deployment.json').exists())
 
-    def test_backup_failure_restores_old_service(self):
+    def test_backup_failure_keeps_old_service_running(self):
         stage = self.releases / '.staged-input'
         self._write_release(stage, '1.0.1')
         calls = []
@@ -262,10 +295,12 @@ class DeploymentTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'backup failed'):
                 deploy.deploy(self.args)
         self.assertEqual((self.root / 'current').resolve(), self.old.resolve())
-        self.assertIn(['systemctl', 'start', 'example.service'], calls)
+        self.assertNotIn(['systemctl', 'stop', 'example.service'], calls)
+        self.assertNotIn(['systemctl', 'start', 'example.service'], calls)
         record = json.loads((self.root / 'last-deployment.json').read_text())
         self.assertEqual(record['phase'], 'backup_failed')
         self.assertIsNone(record['backup'])
+        self.assertEqual(record['service_restore']['state'], 'still_active')
 
     def test_explicit_rollback_success(self):
         record = {
