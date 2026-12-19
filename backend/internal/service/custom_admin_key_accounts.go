@@ -228,7 +228,7 @@ func (s *adminServiceImpl) ScopedAdminWrite(ctx context.Context, id int64, actio
 				break
 			}
 		}
-		if !inScope {
+		if !inScope || (principal.Policy.RequireCompleteGroupRead && !principal.Policy.AllowsAccount("accounts.read", resource)) {
 			return nil, infraerrors.NotFound("SCOPED_ACCOUNT_NOT_FOUND", "账户不存在")
 		}
 		if action != "" && !principal.Policy.AllowsAccount(action, resource) {
@@ -373,6 +373,12 @@ func (s *adminServiceImpl) scopedAdminAccountTransaction(ctx context.Context, id
 
 // scopedAdminMergeGroups 只替换授权关联，保留调用者不可操作的既有分组。
 func scopedAdminMergeGroups(policy adminaccess.Policy, resource adminaccess.Account, existing, requested []int64) ([]int64, error) {
+	if policy.RequireCompleteGroupRead {
+		resource.GroupIDs = existing
+		if !policy.AllowsAccount("accounts.read", resource) {
+			return nil, infraerrors.NotFound("SCOPED_ACCOUNT_NOT_FOUND", "账户不存在")
+		}
+	}
 	groups := []int64{}
 	for _, id := range existing {
 		if !policy.AllowsGroup("accounts.groups", resource, id) {
@@ -386,6 +392,9 @@ func scopedAdminMergeGroups(policy adminaccess.Policy, resource adminaccess.Acco
 		if !slices.Contains(groups, id) {
 			groups = append(groups, id)
 		}
+	}
+	if policy.RequireCompleteGroupRead && len(groups) == 0 {
+		return nil, infraerrors.Forbidden("SCOPED_ACCOUNT_GROUP", "完整分组读取不允许移除全部分组")
 	}
 	return groups, nil
 }

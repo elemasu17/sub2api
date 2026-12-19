@@ -22,6 +22,7 @@
       <p class="text-sm text-gray-500">{{ t('adminAccessKeys.lastUsed', { value: item.last_used_at || t('adminAccessKeys.neverUsed') }) }} {{ item.last_used_ip }}</p>
       <div class="space-y-1 text-sm text-gray-500" :aria-label="t('adminAccessKeys.summaryLabel')">
         <p v-if="item.policy.full_access" class="font-semibold text-red-600">{{ t('adminAccessKeys.fullAccessLabel') }}</p>
+        <p v-if="item.policy.require_complete_group_read" class="font-semibold">{{ t('adminAccessKeys.completeGroupReadHint') }}</p>
         <p>{{ t('adminAccessKeys.summary', { globals: item.policy.global_permissions.length, rules: item.policy.rules.length }) }}</p>
         <p v-for="(rule, index) in item.policy.rules" :key="index">{{ t('adminAccessKeys.ruleLine', { index: index + 1, summary: ruleSummary(rule) }) }}</p>
       </div>
@@ -43,8 +44,12 @@
       <label class="block">{{ t('adminAccessKeys.allowedIps') }}<textarea v-model="ips" class="input mt-1" placeholder="192.0.2.1&#10;2001:db8::/32" /></label>
       <label class="flex gap-2"><input v-model="draft.enabled" type="checkbox" />{{ t('adminAccessKeys.enabled') }}</label>
       <div class="space-y-2 rounded-lg border border-red-300 p-3">
-        <label class="flex gap-2"><input data-test="full-access" type="checkbox" :checked="draft.policy.full_access || fullAccessPrompt" :disabled="busy" @change="changeFullAccess" />{{ t('adminAccessKeys.fullAccessLabel') }}</label>
-        <p class="text-sm text-red-700 dark:text-red-300">{{ t('adminAccessKeys.fullAccessWarning') }}</p>
+        <label class="flex gap-2"><input data-test="full-access" type="checkbox" :checked="draft.policy.full_access || fullAccessPrompt" :disabled="busy || draft.policy.require_complete_group_read" @change="changeFullAccess" />{{ t('adminAccessKeys.fullAccessLabel') }}</label>
+        <template v-if="draft.policy.require_complete_group_read">
+          <p class="text-sm">{{ t('adminAccessKeys.completeGroupReadHint') }}</p>
+          <p class="text-sm">{{ t('adminAccessKeys.completeGroupReadFullAccessBlocked') }}</p>
+        </template>
+        <p v-else class="text-sm text-red-700 dark:text-red-300">{{ t('adminAccessKeys.fullAccessWarning') }}</p>
         <p v-if="draft.policy.full_access" class="text-sm">{{ t('adminAccessKeys.rulesSuspended') }}</p>
       </div>
       <fieldset :disabled="busy || !!draft.policy.full_access" class="space-y-4">
@@ -139,6 +144,9 @@ const globalCategories = computed(() => {
 function normalizeItem(item: AdminKey): AdminKey {
   return { ...item, allowed_ips: item.allowed_ips ?? [], policy: {
     full_access: item.policy?.full_access ?? false,
+    ...(typeof item.policy?.require_complete_group_read === 'boolean'
+      ? { require_complete_group_read: item.policy.require_complete_group_read }
+      : {}),
     global_permissions: item.policy?.global_permissions ?? [],
     rules: (item.policy?.rules ?? []).map(rule => ({ ...rule,
       permissions: rule.permissions ?? [], group_ids: rule.group_ids ?? [],
@@ -178,7 +186,7 @@ function edit(item?: AdminKey) {
   ips.value = item?.allowed_ips.join('\n') || ''
 }
 function changeFullAccess(event: Event) {
-  if (!draft.value || busy.value) return
+  if (!draft.value || busy.value || draft.value.policy.require_complete_group_read) return
   if ((event.target as HTMLInputElement).checked) {
     fullAccessPhrase.value = ''
     fullAccessPrompt.value = true
@@ -192,7 +200,7 @@ function cancelFullAccess() {
   fullAccessPhrase.value = ''
 }
 function confirmFullAccess() {
-  if (!draft.value || fullAccessPhrase.value !== t('adminAccessKeys.fullAccessPhrase')) return
+  if (!draft.value || draft.value.policy.require_complete_group_read || fullAccessPhrase.value !== t('adminAccessKeys.fullAccessPhrase')) return
   draft.value.policy.full_access = true
   fullAccessConfirmed.value = true
   cancelFullAccess()
@@ -204,6 +212,10 @@ async function mutate(action: () => Promise<void>) {
 function replace(item: AdminKey) { items.value = [normalizeItem(item), ...items.value.filter(key => key.id !== item.id)] }
 async function save() {
   if (!draft.value || busy.value || fullAccessPrompt.value) return
+  if (draft.value.policy.require_complete_group_read && draft.value.policy.full_access) {
+    error.value = t('adminAccessKeys.completeGroupReadFullAccessBlocked')
+    return
+  }
   if (!draft.value.name.trim()) { error.value = t('adminAccessKeys.nameRequired'); return }
   const date = expiration.value ? new Date(expiration.value) : null
   if (date && !Number.isFinite(date.getTime())) { error.value = t('adminAccessKeys.expirationInvalid'); return }

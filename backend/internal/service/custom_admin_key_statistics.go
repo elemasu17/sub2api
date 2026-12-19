@@ -54,3 +54,30 @@ func scopedAccountIDAccess(ctx context.Context, repo AccountRepository, id int64
 	}
 	return scopedAccountAccess(ctx, repo, a, action, parent)
 }
+
+// CanWriteScopedAccountSnapshot rechecks the original action after an upstream
+// read. Only server-generated metadata reaches UpdateExtra, never user patches.
+func CanWriteScopedAccountSnapshot(ctx context.Context, a adminaccess.Account, updates map[string]any) bool {
+	p := adminaccess.RestrictedFromContext(ctx)
+	if p == nil || !p.Policy.RequireCompleteGroupRead {
+		return true
+	}
+	if !p.Policy.AllowsAccount("accounts.read", a) {
+		return false
+	}
+	if _, models := updates[UpstreamModelMetadataExtraKey]; models && !p.Policy.AllowsAccount("accounts.models.write", a) {
+		return false
+	}
+	if _, referral := updates[openAIReferralSnapshotKey]; referral && !p.Policy.AllowsAccount(scopedAccountOperation(ctx, "openai.referrals.read"), a) {
+		return false
+	}
+	_, credits := updates[openaiQuotaCreditsKey]
+	_, reset := updates[openaiQuotaResetCreditsKey]
+	if credits || reset {
+		return p.Policy.AllowsAccount(scopedAccountOperation(ctx, "openai.quota.read"), a)
+	}
+	if _, usage := updates["codex_usage_updated_at"]; usage {
+		return p.Policy.AllowsAccount("accounts.usage.read", a)
+	}
+	return true
+}

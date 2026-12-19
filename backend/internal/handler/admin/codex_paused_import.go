@@ -18,6 +18,8 @@ import (
 const pausedCodexImportPath = "/api/v1/admin/accounts/import/codex-session/paused"
 
 type codexImportCapabilities struct {
+	// Only strict keys can attest to a complete view. Legacy responses omit it.
+	CompleteGroupReadIDs  []int64                                 `json:"complete_group_read_ids,omitempty"`
 	ActiveUnscheduled     *activeUnscheduledCodexImportCapability `json:"active_unscheduled,omitempty"`
 	CreatePaused          bool                                    `json:"create_paused"`
 	ContractVersion       int                                     `json:"contract_version"`
@@ -49,7 +51,8 @@ func (h *AccountHandler) pausedCodexImportCapabilities(ctx context.Context) (*co
 	_, _ = mac.Write([]byte("sub2api.codex-paused-import.v1\x00"))
 	_, _ = mac.Write(material)
 	return &codexImportCapabilities{
-		CreatePaused: true, ContractVersion: 1, ImportPath: pausedCodexImportPath,
+		CompleteGroupReadIDs: principal.Policy.CompleteGroupReadIDs(),
+		CreatePaused:         true, ContractVersion: 1, ImportPath: pausedCodexImportPath,
 		IdempotencyScope: hex.EncodeToString(mac.Sum(nil)), IdempotencyTTLSeconds: int64(ttl / time.Second),
 	}, nil
 }

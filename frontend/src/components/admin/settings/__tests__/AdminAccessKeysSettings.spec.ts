@@ -65,6 +65,7 @@ describe('管理员受限密钥配置', () => {
     await flushPromises()
     const input = mocks.create.mock.calls[0]![0]
     expect(input.policy.global_permissions).toEqual([])
+    expect(input.policy).not.toHaveProperty('require_complete_group_read')
     expect(input.policy.rules).toHaveLength(2)
     expect(input.policy.rules[0].permissions).toEqual([])
     expect(input.policy.rules[0].account_types).toEqual([])
@@ -180,6 +181,101 @@ describe('管理员受限密钥配置', () => {
     await flushPromises()
     expect(mocks.update).toHaveBeenCalledWith('key-2', expect.objectContaining({ name: '新名称', allowed_ips: [], policy: { rules, global_permissions: [], full_access: false } }))
   })
+  it('严格组读取在列表和编辑表单中可见，克隆表单和保存时保留保护', async () => {
+    const item = {
+      id: 'strict-key', name: '严格密钥', enabled: true, key_prefix: 'test-prefix',
+      expires_at: null, allowed_ips: [], revoked_at: null,
+      policy: { require_complete_group_read: true, rules: [], global_permissions: [] }
+    }
+    mocks.list.mockResolvedValueOnce({ items: [item], permissions: [] })
+    mocks.update.mockResolvedValueOnce({ ...item, name: '新名称' })
+    const wrapper = mountSettings()
+    await flushPromises()
+
+    expect(wrapper.get(`[aria-label="${zh.summaryLabel}"]`).text()).toContain(zh.completeGroupReadHint)
+    await wrapper.findAll('button').find(button => button.text() === zh.editPermissions)!.trigger('click')
+    expect(wrapper.text()).toContain(zh.completeGroupReadFullAccessBlocked)
+    const fullAccess = wrapper.get<HTMLInputElement>('[data-test="full-access"]')
+    expect(fullAccess.element.disabled).toBe(true)
+    expect(fullAccess.element.checked).toBe(false)
+    await fullAccess.setValue(true)
+    expect(wrapper.find('[data-test="full-access-phrase"]').exists()).toBe(false)
+
+    await wrapper.get('[data-test="name"]').setValue('新名称')
+    await wrapper.get('[data-test="save"]').trigger('click')
+    await flushPromises()
+    expect(mocks.update).toHaveBeenCalledWith(item.id, expect.objectContaining({
+      name: '新名称',
+      confirm_full_access: false,
+      policy: { ...item.policy, full_access: false }
+    }))
+    wrapper.unmount()
+  })
+
+  it.each([true, false])('启停时原样提交严格组读取值 %s', async (strict) => {
+    const item = {
+      id: 'toggle-key', name: '测试密钥', enabled: true, key_prefix: 'test-prefix',
+      expires_at: null, allowed_ips: [], revoked_at: null,
+      policy: { require_complete_group_read: strict, rules: [], global_permissions: [] }
+    }
+    mocks.list.mockResolvedValueOnce({ items: [item], permissions: [] })
+    mocks.update.mockResolvedValueOnce({ ...item, enabled: false }).mockResolvedValueOnce(item)
+    const wrapper = mountSettings()
+    await flushPromises()
+    const toggle = async (label: string) => {
+      await wrapper.findAll('button').find(button => button.text() === label)!.trigger('click')
+      await flushPromises()
+    }
+
+    await toggle(zh.disable)
+    expect(mocks.update).toHaveBeenNthCalledWith(1, item.id, expect.objectContaining({
+      enabled: false,
+      policy: { ...item.policy, full_access: false }
+    }))
+    await toggle(zh.enable)
+    expect(mocks.update).toHaveBeenNthCalledWith(2, item.id, expect.objectContaining({
+      enabled: true,
+      policy: { ...item.policy, full_access: false }
+    }))
+    expect(wrapper.text().includes(zh.completeGroupReadHint)).toBe(strict)
+    wrapper.unmount()
+  })
+
+  it('轮换后复制模拟密钥时保留严格组读取策略', async () => {
+    const item = {
+      id: 'rotate-key', name: '严格密钥', enabled: true, key_prefix: 'test-prefix',
+      expires_at: null, allowed_ips: [], revoked_at: null,
+      policy: { require_complete_group_read: true, rules: [], global_permissions: [] }
+    }
+    const rotated = 'mock-rotation-result'
+    mocks.list.mockResolvedValueOnce({ items: [item], permissions: [] })
+    mocks.rotate.mockResolvedValueOnce({ item, key: rotated })
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    const wrapper = mountSettings()
+    try {
+      await flushPromises()
+      await wrapper.findAll('button').find(button => button.text() === zh.rotate)!.trigger('click')
+      await flushPromises()
+      await wrapper.findAll('button').find(button => button.text() === zh.copySecret)!.trigger('click')
+      await flushPromises()
+
+      expect(writeText).toHaveBeenCalledOnce()
+      expect(writeText).toHaveBeenCalledWith(rotated)
+      expect(wrapper.text()).toContain(zh.completeGroupReadHint)
+      expect(mocks.update).not.toHaveBeenCalled()
+      await wrapper.findAll('button').find(button => button.text() === zh.editPermissions)!.trigger('click')
+      expect(wrapper.get<HTMLInputElement>('[data-test="full-access"]').element.disabled).toBe(true)
+    } finally {
+      wrapper.unmount()
+      confirm.mockRestore()
+      if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard)
+      else Reflect.deleteProperty(navigator, 'clipboard')
+    }
+  })
+
   it('空数组返回 null 时仍可创建默认无权限密钥', async () => {
     mocks.list.mockResolvedValueOnce({ items: null, permissions: null })
     mocks.create.mockResolvedValueOnce({ key: 'new-secret', item: { id: 'key-3', policy: { rules: null, global_permissions: null } } })
