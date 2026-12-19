@@ -2,6 +2,15 @@
 
 本规范适用于 `elemasu17/sub2api` 的 `aibj` 分支和 `z.aibj.cc` 的原生 systemd 部署。`origin` 指向定制 fork，`upstream` 指向 `Wei-Shaw/sub2api`。构建、备份和部署使用本目录脚本。
 
+## 0. 服务器登记
+
+| 用途 | SSH 入口 | 发布根目录 | 服务与流量 | 约束 |
+| --- | --- | --- | --- | --- |
+| 生产 relay | `ubuntu@43.130.141.122:12322`，私钥位置由工作站 SSH 配置提供，当前约定为 `~/.ssh/dep-key` | `/opt/sub2api` | `sub2api.service`，回环 `127.0.0.1:8080`，公网 `z.aibj.cc` | 生产发布必须有当次授权。先做资源核验，再执行发布、健康验收和失败回退。 |
+| 旧环境测试机 | `root@47.252.20.150:12322`，当前约定为 `~/.ssh/dep-key` | `/opt/sub2api` | `sub2api.service`，仅用于授权测试，不承担当前公网流量 | 允许在隔离根目录和独立 systemd 测试单元演练。不得把测试机的旧 manifest 或服务状态当作生产证据。 |
+
+生产与测试机使用不同 SSH 用户。私钥不进入仓库、文档示例或部署参数，文档只登记工作站私有配置定位。服务器地址、端口、用户或用途变化时，必须同步更新本表和 chu-aibj 的[集成总账](../../../docs/deployment-inventory.md)。
+
 ## 1. 确定发布源码
 
 先核对 `git status --short --branch`、`origin/aibj` 和服务器的 `/opt/sub2api/current`、`/opt/sub2api/last-deployment.json`。从最新 `origin/aibj` 开始，确认候选提交包含当前线上提交。工作区有无关改动时，在独立工作树准备候选，保留原工作区的修改、暂存状态和未跟踪文件。

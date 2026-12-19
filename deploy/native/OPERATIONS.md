@@ -4,6 +4,8 @@
 
 `aibj` 的生产发布、验收与历史版本清理统一按 [aibj 原生发布规范](RELEASE.md) 执行。
 
+服务器入口登记和生产、测试边界见 [RELEASE.md 的服务器登记](RELEASE.md#0-服务器登记)。测试机只能用于隔离演练，测试结果必须回填集成总账，不能替代生产回读。
+
 ## 目录与权限
 
 - `/opt/sub2api/releases/<version>`：部署用户/root 持有，服务用户只读；程序与 resources 必须成套。
