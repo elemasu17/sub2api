@@ -89,6 +89,6 @@ sudo python3 deploy.py /protected/sub2api_VERSION_linux_amd64.tar.gz \
 sudo python3 deploy.py rollback --database sub2api
 ```
 
-脚本在执行前核对 `current` 是否指向记录的 `target_release`，核对目标和旧版本均为 releases 的直属真实目录，复核迁移签名与当前数据库一致，并要求服务处于 active。通过后停止服务，原子切换到 `previous_release`，启动并健康验收。任一步失败都会再次停服，并把 `phase`、`failed_phase`、`service_stop_state`、当前链接和 `rollback_reason` 原子写入记录。命令没有任意路径或 shell 参数。所有 deploy 和 rollback 命令共用 `/run/lock/sub2api-deploy.lock`，拿不到锁立即退出。
+脚本在执行前核对 `current` 是否指向记录的 `target_release`，核对目标和旧版本均为 releases 的直属真实目录，复核迁移签名与当前数据库一致，并要求服务处于 active。通过后停止服务，原子切换到 `previous_release`，启动并健康验收。任一步失败都会把 `phase`、`failed_phase`、`service_stop_state`、当前链接和 `rollback_reason` 原子写入记录，不会为了记录失败而再次主动停服。命令没有任意路径或 shell 参数。所有 deploy 和 rollback 命令共用 `/run/lock/sub2api-deploy.lock`，拿不到锁立即退出。
 
 此脚本针对已完成原生安装的后续发布；首次容器迁移应先完成隔离恢复演练，停旧应用后再做最终dump和Redis快照，保留旧目录与容器直到验收完成。切换后只禁用旧sub2api相关容器的重启策略，不停止同机其他业务。

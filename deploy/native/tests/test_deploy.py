@@ -345,12 +345,12 @@ class DeploymentTests(unittest.TestCase):
              patch.object(deploy.subprocess, 'run', return_value=SimpleNamespace(returncode=0)), \
              patch.object(deploy, 'run', side_effect=command), \
              patch.object(deploy, 'health', return_value=False):
-            with self.assertRaisesRegex(RuntimeError, 'explicit rollback failed'):
+            with self.assertRaisesRegex(RuntimeError, 'not intentionally stopped'):
                 deploy.rollback(args)
         saved = json.loads((self.root / 'last-deployment.json').read_text())
-        self.assertEqual(saved['phase'], 'rollback_failed_stopped')
-        self.assertEqual(saved['service_stop_state'], 'stopped')
-        self.assertEqual(calls.count(['systemctl', 'stop', 'example.service']), 2)
+        self.assertEqual(saved['phase'], 'rollback_failed')
+        self.assertEqual(saved['service_stop_state'], 'active')
+        self.assertEqual(calls.count(['systemctl', 'stop', 'example.service']), 1)
         self.assertEqual((self.root / 'current').resolve(), self.old.resolve())
 
     def test_automatic_rollback_cannot_overwrite_a_later_release(self):

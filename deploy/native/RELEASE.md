@@ -39,7 +39,7 @@
    sudo python3 /opt/sub2api/ops/deploy.py rollback --database sub2api
    ```
 
-   回滚前脚本校验 `current`、`target_release`、`previous_release`、迁移签名、迁移指纹和服务状态。命令不接受任意目标路径。原子切换后会启动旧版本并进行健康验收，失败时会再次停服，记录 `rollback_failed_stopped` 或停服失败状态、当前链接和错误原因，保留现场供人工恢复。 [运维与恢复](OPERATIONS.md)
+   回滚前脚本校验 `current`、`target_release`、`previous_release`、迁移签名、迁移指纹和服务状态。命令不接受任意目标路径。原子切换后会启动旧版本并进行健康验收，失败时记录当前服务状态和错误原因，不再为了记录回滚失败而主动停服。 [运维与恢复](OPERATIONS.md)
 
 ## 4. 清理服务器历史版本
 

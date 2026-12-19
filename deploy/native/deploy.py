@@ -687,17 +687,13 @@ def rollback(args):
         record['failed_phase'] = record.get('phase', 'rollback')
         record['phase'] = 'rollback_failed'
         record['rollback_reason'] = 'explicit rollback failed: ' + (str(error) or 'unknown error')
-        record['service_stop_state'] = 'unknown'
         try:
-            run(['systemctl', 'stop', args.service])
-            record['service_stop_state'] = 'stopped'
-            record['phase'] = 'rollback_failed_stopped'
-        except Exception as stop_error:
-            record['service_stop_error'] = str(stop_error) or 'unknown error'
-            record['phase'] = 'rollback_failed_stop_error'
+            record['service_stop_state'] = 'active' if _service_active(args.service) else 'stopped'
+        except Exception:
+            record['service_stop_state'] = 'unknown'
         record['current_release_after_failure'] = str(current.resolve()) if current.is_symlink() else None
         record_deployment(root, record)
-        raise RuntimeError('explicit rollback failed; current scene was preserved') from None
+        raise RuntimeError('explicit rollback failed; service was not intentionally stopped') from None
     print(json.dumps(record))
 
 
