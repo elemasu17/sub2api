@@ -154,6 +154,12 @@ func (s *adminServiceImpl) ScopedAdminUpdateCodex(ctx context.Context, id int64,
 		if err := prepare(current, &safe); err != nil {
 			return nil, err
 		}
+		// A refresh/import must not undo a live demotion. Drop import
+		// defaults and leave the original baseline to the policy transaction.
+		if accountPoolPolicy(current).BasePriority != nil {
+			safe.Priority = nil
+			safe.GroupIDs = nil
+		}
 		safe.ProxyID, err = s.scopedAccountProxySelection(txctx, safe.ProxyMode, safe.ProxyID)
 		if err != nil {
 			return nil, err

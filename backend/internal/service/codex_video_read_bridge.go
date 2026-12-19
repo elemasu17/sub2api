@@ -603,7 +603,7 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 		IdleReadTimeout:        idleTimeout,
 		DisableIdleReadTimeout: s.cfg != nil && idleTimeout == 0,
 		Do: func(req *http.Request) (*http.Response, error) {
-			return s.doOpenAIVideoDirectHTTP(req, proxyURL, account, false)
+			return s.doOpenAIVideoDirectHTTP(req, proxyURL, account, nil)
 		},
 	}
 
@@ -617,6 +617,7 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 		turnUsages          []OpenAIUsage
 		fastBlockedErr      *OpenAIFastBlockedError
 		validationInputErr  error
+		poolTurnErr         error
 	)
 
 	resultModel := forwardInputModel
@@ -730,6 +731,20 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 			return nil, openaivideo.ErrUnsupported
 		}
 
+		finalTurnModel := strings.TrimSpace(gjson.GetBytes(preparedBody, "model").String())
+		if finalTurnModel == "" {
+			finalTurnModel = upstreamModel
+		}
+		check := func() error {
+			return s.checkPoolSend(ctx, account, clientModel, forwardInputModel, upstreamModel, finalTurnModel)
+		}
+		// Do not start an upload for a known blocked model. The upload and
+		// subsequent frame preparation can be long, so verify again at Do.
+		if !videoTurn.Uploaded() {
+			if poolTurnErr = check(); poolTurnErr != nil {
+				return nil, poolTurnErr
+			}
+		}
 		if prepareErr := videoTurn.Prepare(ctx, preparedBody); prepareErr != nil {
 			return nil, prepareErr
 		}
@@ -759,7 +774,16 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 		}
 
 		upstreamStart := time.Now()
-		resp, doErr := s.doOpenAIVideoDirectHTTP(upstreamReq, proxyURL, account, true)
+		resp, doErr := s.doOpenAIVideoDirectHTTP(upstreamReq, proxyURL, account, func() error {
+			poolTurnErr = check()
+			if poolTurnErr == nil {
+				// Internal synthesized rounds are outside native terminal
+				// capture. Count each send without certifying a matching
+				// sample, so the affected window must have a gap.
+				s.markUnsupportedPoolAttempt(account)
+			}
+			return poolTurnErr
+		})
 		if turnHeaderTimer != nil {
 			turnHeaderTimer.Stop()
 		}
@@ -780,10 +804,6 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 		defer func() { _ = idleRespBody.Close() }()
 		resp.Body = idleRespBody
 
-		finalTurnModel := strings.TrimSpace(gjson.GetBytes(preparedBody, "model").String())
-		if finalTurnModel == "" {
-			finalTurnModel = upstreamModel
-		}
 		if resp.StatusCode >= http.StatusBadRequest {
 			errBody := s.readUpstreamErrorBody(resp)
 			errBody = s.redactAgentIdentitySensitiveBody(turnReqCtx, account, errBody)
@@ -896,6 +916,14 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 	if runErr != nil {
 		if ctx.Err() != nil {
 			return partialResultOrNil(true), ctx.Err()
+		}
+		if poolTurnErr != nil {
+			// Never replay an uploaded video or discard earlier turn usage.
+			cause := errPoolModelDenied
+			if errors.Is(poolTurnErr, errPoolPolicyUnavailable) {
+				cause = errPoolPolicyUnavailable
+			}
+			return partialResultOrNil(false), s.writeOpenAIVideoLocalError(c, http.StatusServiceUnavailable, "server_error", "Model temporarily unavailable", cause)
 		}
 		if fastBlockedErr != nil {
 			writeOpenAIFastPolicyBlockedResponse(c, fastBlockedErr)
@@ -1140,12 +1168,12 @@ func (s *OpenAIGatewayService) doOpenAIVideoDirectHTTP(
 	req *http.Request,
 	proxyURL string,
 	account *Account,
-	allowCodexCompression bool,
+	beforeInference func() error,
 ) (*http.Response, error) {
 	reqCtx := WithHTTPUpstreamProfile(req.Context(), HTTPUpstreamProfileOpenAI)
 	reqCtx = WithHTTPUpstreamRedirectsDisabled(reqCtx)
 	req = req.WithContext(reqCtx)
-	if allowCodexCompression && account.IsCodexRequestCompressionEnabled() && isCodexResponsesUpstreamRequest(req) {
+	if beforeInference != nil && account.IsCodexRequestCompressionEnabled() && isCodexResponsesUpstreamRequest(req) {
 		lease := openaivideo.WorkingLeaseFromContext(reqCtx)
 		origLen := req.ContentLength
 		if origLen < 0 {
@@ -1168,6 +1196,11 @@ func (s *OpenAIGatewayService) doOpenAIVideoDirectHTTP(
 			if err := lease.SetTransformBytes(origLen + compressedLen); err != nil {
 				return nil, err
 			}
+		}
+	}
+	if beforeInference != nil {
+		if err := beforeInference(); err != nil {
+			return nil, err
 		}
 	}
 	resp, err := s.httpUpstream.Do(req, proxyURL, account.ID, account.Concurrency)

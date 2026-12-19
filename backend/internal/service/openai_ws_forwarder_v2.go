@@ -328,6 +328,10 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		}
 	}
 
+	sentModel, _ := payload["model"].(string)
+	if err := s.checkPoolSend(ctx, account, originalModel, mappedModel, sentModel); err != nil {
+		return nil, err
+	}
 	if err := s.performOpenAIWSGeneratePrewarm(
 		ctx,
 		lease,

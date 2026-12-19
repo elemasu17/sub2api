@@ -664,8 +664,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 
 	service.SetOpsLatencyMs(c, service.OpsAuthLatencyMsKey, time.Since(requestStart).Milliseconds())
 	routingStart := time.Now()
+	poolCapture := h.gatewayService.BeginPoolCapture(c, reqModel, "responses_http", reqStream, apiKey.GroupID)
+	defer poolCapture.Finish(c)
 
 	userReleaseFunc, acquired := h.acquireResponsesUserSlot(c, subject.UserID, subject.Concurrency, reqStream, &streamStarted, reqLog)
+	poolCapture.Queue(routingStart, !acquired)
 	if !acquired {
 		return
 	}
@@ -758,6 +761,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	// 原请求 ctx 的候选池 immutable，不把选中账号写回。非池请求恒不生效。
 	poolDenials := newCompositePoolPlatformDenials()
 	var lastPolicyFailure compositePoolAttemptPolicyFailure
+	c.Request = c.Request.WithContext(service.WithCodexPoolOriginalModel(c.Request.Context(), reqModel))
 	selectionCtx := c.Request.Context()
 	var (
 		requestPayloadHashComputed bool
@@ -794,6 +798,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			!imageIntent,
 			requestPlatform,
 		)
+		poolCapture.Selection(err, selection == nil || selection.Account == nil)
 		if err != nil {
 			if failoverClientGone(c) {
 				reqLog.Info("openai.account_select_aborted_client_disconnected", zap.Error(err))
@@ -994,7 +999,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			}
 		}
 
+		poolQueueStart := time.Now()
 		accountReleaseFunc, slotResult := h.acquireResponsesAccountSlot(c, apiKey.GroupID, sessionHash, selection, reqStream, &streamStarted, reqLog)
+		poolCapture.Queue(poolQueueStart, slotResult == openAISlotAcquireFailed)
 		if slotResult == openAISlotAcquireProfitVetoed {
 			// 利润终检否决：排除该账号重新选号，全池耗尽由下一轮选号报错；
 			// 否决次数达上限则直接终止，避免排队抢槽后才终检的延迟放大。
@@ -1025,6 +1032,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		}
 		attemptBody := h.deriveOpenAIForwardAttemptBody(reqLog, attemptChannelBody, account, &passthroughFailoverState)
 		var videoSlotErr error
+		poolCapture.Map(openAIChannelForwardModel(attemptPolicy.Mapping, reqModel))
 		result, err := func() (*service.OpenAIForwardResult, error) {
 			defer func() {
 				if accountReleaseFunc != nil {
@@ -1048,6 +1056,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			}
 			return h.gatewayService.Forward(forwardCtx, c, account, attemptBody)
 		}()
+		poolCapture.CompleteForward(c, result, err)
 		if videoSlotErr != nil {
 			h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "server_error", videoSlotErr.Error(), streamStarted)
 			return
@@ -1533,8 +1542,11 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 
 	service.SetOpsLatencyMs(c, service.OpsAuthLatencyMsKey, time.Since(requestStart).Milliseconds())
 	routingStart := time.Now()
+	poolCapture := h.gatewayService.BeginPoolCapture(c, reqModel, "messages", reqStream, apiKey.GroupID)
+	defer poolCapture.Finish(c)
 
 	userReleaseFunc, acquired := h.acquireResponsesUserSlot(c, subject.UserID, subject.Concurrency, reqStream, &streamStarted, reqLog)
+	poolCapture.Queue(routingStart, !acquired)
 	if !acquired {
 		return
 	}
@@ -1589,6 +1601,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 	// 原请求 ctx 的候选池 immutable，不把选中账号写回。非池请求恒不生效。
 	poolDenials := newCompositePoolPlatformDenials()
 	var lastPolicyFailure compositePoolAttemptPolicyFailure
+	c.Request = c.Request.WithContext(service.WithCodexPoolOriginalModel(c.Request.Context(), reqModel))
 	selectionCtx := c.Request.Context()
 
 	for {
@@ -1614,6 +1627,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			true,
 			requestPlatform,
 		)
+		poolCapture.Selection(err, selection == nil || selection.Account == nil)
 		if err != nil {
 			if failoverClientGone(c) {
 				reqLog.Info("openai_messages.account_select_aborted_client_disconnected", zap.Error(err))
@@ -1695,7 +1709,9 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			}
 		}
 
+		poolQueueStart := time.Now()
 		accountReleaseFunc, slotResult := h.acquireResponsesAccountSlot(c, apiKey.GroupID, sessionHash, selection, reqStream, &streamStarted, reqLog)
+		poolCapture.Queue(poolQueueStart, slotResult == openAISlotAcquireFailed)
 		if slotResult == openAISlotAcquireProfitVetoed {
 			// 利润终检否决：排除该账号重新选号，全池耗尽由下一轮选号报错；
 			// 否决次数达上限则直接终止，避免排队抢槽后才终检的延迟放大。
@@ -1717,6 +1733,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		// 派生本次 attempt 的 body：公开模型 → 选中平台渠道映射 → 账号 model_mapping。
 		forwardBody := mappedBodyForMessages(attemptPolicyMsg.Mapping.Mapped, attemptPolicyMsg.Mapping.MappedModel)
 		writerSizeBeforeForward := service.OpenAICompactKeepaliveAdjustedWrittenSize(c)
+		poolCapture.Map(openAIChannelForwardModel(attemptPolicyMsg.Mapping, reqModel))
 		result, err := func() (*service.OpenAIForwardResult, error) {
 			defer func() {
 				if accountReleaseFunc != nil {
@@ -1731,6 +1748,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			}
 			return h.gatewayService.ForwardAsAnthropic(forwardCtx, c, account, forwardBody, promptCacheKey, defaultMappedModel)
 		}()
+		poolCapture.CompleteForward(c, result, err)
 		var cyberBlockBodyMsg []byte
 		if service.GetOpsCyberPolicy(c) != nil {
 			cyberBlockBodyMsg = body
@@ -3416,7 +3434,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	wsPricingCtx, _ := h.gatewayService.WithOpenAIRequestPricingContext(ctx, apiKey.GroupID)
 	ctx = wsPricingCtx
 	wsPoolDenials := newCompositePoolPlatformDenials()
-	wsSelectionCtx := ctx
+	wsSelectionCtx := service.WithCodexPoolOriginalModel(ctx, reqModel)
 
 	for {
 		if ctx.Err() != nil {

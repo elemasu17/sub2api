@@ -17,7 +17,7 @@ func isRetiredOpenAISubscriptionModel(account *Account, upstreamModel string) bo
 	return model == "gpt-5.5" || strings.HasPrefix(model, "gpt-5.5-")
 }
 
-// Only remove entries blocked by retirement. Unknown models and other platforms
+// Only remove entries blocked by retirement or pool policy. Other platforms
 // retain their existing listing policy. An explicitly mapped replacement is
 // allowed, but a public alias targeting retired GPT-5.5 is not.
 func openAIModelRetiredForAccounts(accounts []Account, modelID string) bool {
@@ -28,7 +28,7 @@ func openAIModelRetiredForAccounts(accounts []Account, modelID string) bool {
 			continue
 		}
 		target := resolveOpenAIAccountUpstreamModelForRequest(account, modelID, false)
-		if isRetiredOpenAISubscriptionModel(account, target) {
+		if poolModelBlocked(account, modelID, false) || isRetiredOpenAISubscriptionModel(account, target) {
 			retired = true
 		} else if account.IsModelSupported(modelID) {
 			return false
@@ -84,6 +84,9 @@ func filterRetiredOpenAIPublicModelsBody(body []byte, accounts []Account, codex 
 // Compact-only administrator mappings are evaluated against their actual
 // target, without treating an old client-visible name as a retired target.
 func supportsOpenAIRequestModel(account *Account, requestedModel string, requireCompact bool) bool {
+	if poolModelBlocked(account, requestedModel, requireCompact) {
+		return false
+	}
 	if isRetiredOpenAISubscriptionModel(account, resolveOpenAIAccountUpstreamModelForRequest(account, requestedModel, requireCompact)) {
 		return false
 	}

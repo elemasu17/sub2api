@@ -1003,7 +1003,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesErrorResponse(
 	if len(requestedModel) > 0 {
 		modelForCooldown = strings.TrimSpace(requestedModel[0])
 	}
-	shouldDisable := s.handleOpenAIAccountUpstreamError(ctx, account, resp.StatusCode, resp.Header, body, modelForCooldown)
+	shouldDisable := s.handleOpenAIHTTPAccountError(ctx, account, resp, body, modelForCooldown)
 	failoverErr := s.newOpenAIAccountFailoverError(
 		account,
 		resp.StatusCode,

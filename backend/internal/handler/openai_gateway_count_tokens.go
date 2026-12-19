@@ -83,6 +83,7 @@ func (h *OpenAIGatewayHandler) ResponsesInputTokens(c *gin.Context) {
 		return
 	}
 
+	c.Request = c.Request.WithContext(service.WithCodexPoolOriginalModel(c.Request.Context(), reqModel))
 	channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
 	if compositePoolAttemptPolicyApplies(c, apiKey) {
 		channelMapping = service.ChannelMappingResult{MappedModel: reqModel}
@@ -259,6 +260,7 @@ func (h *OpenAIGatewayHandler) CountTokens(c *gin.Context) {
 	setOpsRequestContext(c, reqModel, false)
 	setOpsEndpointContext(c, "", int16(service.RequestTypeFromLegacy(false, false)))
 
+	c.Request = c.Request.WithContext(service.WithCodexPoolOriginalModel(c.Request.Context(), reqModel))
 	channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
 	if compositePoolAttemptPolicyApplies(c, apiKey) {
 		channelMapping = service.ChannelMappingResult{MappedModel: reqModel}

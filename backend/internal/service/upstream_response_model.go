@@ -26,6 +26,7 @@ const (
 // separate from the final outbound request tier until usage recording resolves
 // the billable tier for the selected credential protocol.
 type upstreamResponseModelObserver struct {
+	pool     *PoolCapture
 	first    string
 	terminal string
 	conflict bool
@@ -69,6 +70,14 @@ func normalizeObservedUpstreamResponseModel(model string) string {
 }
 
 func (o *upstreamResponseModelObserver) ObserveOpenAI(payload []byte, eventType string) {
+	if o.pool != nil && o.pool.current != nil {
+		o.pool.evidence.observe(payload, eventType)
+	}
+	o.observeOpenAIDeclarations(payload, eventType)
+}
+
+// Compatibility handlers capture the raw frame separately before conversion.
+func (o *upstreamResponseModelObserver) observeOpenAIDeclarations(payload []byte, eventType string) {
 	model := firstValidTrimmedGJSONString(payload, "response.model", "model")
 	terminal := isUpstreamResponseModelTerminalEvent(eventType)
 	o.Observe(model, terminal)
@@ -188,6 +197,9 @@ func (o *upstreamResponseModelObserver) Conflict() bool {
 func beginUpstreamResponseModelObservation(c *gin.Context) *upstreamResponseModelObserver {
 	observer := &upstreamResponseModelObserver{}
 	if c != nil {
+		if c.Request != nil {
+			observer.pool = poolCapture(c.Request.Context())
+		}
 		c.Set(upstreamResponseModelObserverContextKey, observer)
 	}
 	return observer
@@ -235,7 +247,8 @@ func observeOpenAISSEBody(observer *upstreamResponseModelObserver, body string) 
 	if observer == nil || strings.TrimSpace(body) == "" {
 		return
 	}
-	forEachOpenAISSEFrame(body, func(eventType string, payload []byte) {
+	forEachOpenAISSEFrameWithName(body, func(name, eventType string, payload []byte) {
+		observer.pool.checkSSEEvent(name, eventType)
 		observer.ObserveOpenAI(payload, eventType)
 	})
 }

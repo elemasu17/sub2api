@@ -371,6 +371,12 @@ func openAISchedulingModelSupported(ctx context.Context, account *Account, reque
 	if account == nil || requestedModel == "" {
 		return true
 	}
+	if account.IsOpenAIOAuth() && accountPoolPolicy(account).AstraDenied {
+		original, public := poolOriginalModels(ctx)
+		if poolAstra(original, public) || poolModelBlocked(account, requestedModel, requireCompact) {
+			return false
+		}
+	}
 	claimModel := requestedModel
 	if openAICompositePoolActive(ctx) {
 		if publicModel, ok := RequestedPublicModelFromContext(ctx); ok && publicModel != "" {
@@ -1206,6 +1212,7 @@ func (s *OpenAIGatewayService) selectBestAccount(ctx context.Context, groupID *i
 		}
 		return s.isBetterAccount(a, b)
 	})
+	s.orderPoolKickAccounts(ctx, groupID, requestedModel, requireCompact, rateOrder, eligible)
 	return eligible[0], compactBlocked, filterStats
 }
 
@@ -1511,6 +1518,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			selectionOrder = append(selectionOrder, available...)
 		}
 
+		s.orderPoolKick(ctx, groupID, requestedModel, requireCompact, rateOrder, selectionOrder)
 		for _, item := range selectionOrder {
 			fresh := s.resolveFreshSchedulableOpenAIAccount(ctx, item.account, platform, requestedModel, false, requiredCapability)
 			if fresh == nil {

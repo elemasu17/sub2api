@@ -53,6 +53,12 @@ func (h *AccountHandler) scopedAdminStatistics(c *gin.Context) bool {
 	path := strings.TrimPrefix(c.FullPath(), "/api/v1/admin/accounts")
 	action := ""
 	switch {
+	case c.Request.Method == "POST" && path == "/pool-events/batch":
+		h.GetBatchPoolEvents(c)
+		return true
+	case c.Request.Method == "POST" && path == "/pool-metrics/batch":
+		h.GetBatchPoolMetrics(c)
+		return true
 	case c.Request.Method == "GET" && (path == "/:id/today-stats" || path == "/:id/stats"):
 		action = "accounts.stats.read"
 	case c.Request.Method == "GET" && path == "/:id/lifetime-usage":

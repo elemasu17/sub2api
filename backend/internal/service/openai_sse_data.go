@@ -45,7 +45,14 @@ func forEachOpenAISSEDataPayload(body string, fn func([]byte)) {
 }
 
 func forEachOpenAISSEFrame(body string, fn func(string, []byte)) {
-	if fn == nil || strings.TrimSpace(body) == "" {
+	if fn == nil {
+		return
+	}
+	forEachOpenAISSEFrameWithName(body, func(_, effective string, data []byte) { fn(effective, data) })
+}
+
+func forEachOpenAISSEFrameWithName(body string, fn func(string, string, []byte)) {
+	if strings.TrimSpace(body) == "" {
 		return
 	}
 	var parser openAICompatSSEFrameParser
@@ -59,7 +66,7 @@ func forEachOpenAISSEFrame(body string, fn func(string, []byte)) {
 				return
 			}
 			data := []byte(value)
-			fn(effectiveOpenAISSEEventType(data, frame.EventType), data)
+			fn(frame.EventType, effectiveOpenAISSEEventType(data, frame.EventType), data)
 		}
 		if gjson.Valid(frame.Data) {
 			emitData(frame.Data)

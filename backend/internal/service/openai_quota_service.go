@@ -217,6 +217,11 @@ func (s *OpenAIQuotaService) queryUsage(ctx context.Context, accountID int64, ex
 		if err != nil {
 			return nil, infraerrors.Newf(http.StatusBadGateway, "OPENAI_QUOTA_REQUEST_FAILED", "upstream request failed: %v", err)
 		}
+		// A redirect target cannot attest either a rejection or a successful
+		// observation for the selected WHAM workspace.
+		if expected != nil && (resp.Response == nil || resp.Response.Request == nil || resp.Response.Request.Response != nil) {
+			return nil, infraerrors.New(http.StatusBadGateway, "OPENAI_QUOTA_UNBOUND_RESPONSE", "Unbound usage observation")
+		}
 		if !resp.IsSuccessState() {
 			if expected == nil && agentIdentity && !recovered && isAgentIdentityTaskInvalidHTTPResponse(resp.StatusCode, []byte(resp.String())) {
 				recovered = true
