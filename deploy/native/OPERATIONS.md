@@ -72,15 +72,23 @@ sudo python3 restore.py /protected/recovery.tar.gz \
 
 将支持 Codex 分组选择的版本退回仅支持组 9 的 `0.2.27-aibj.20` 时，先设置 `CODEX_DEVICE_ENABLED=false` 并重启生效。保持设备配对关闭，直到数据库中所有 `acknowledged=false AND expires_at>now()` 的会话均已过期（设备会话原始有效期为 15 分钟），再在旧版开启。这样原先选择组 11 或 12 的未完成会话不会被旧程序按组 9 处理。尚未 ACK 的临时 Key 随会话到期，下一次 start 按批清理。已 ACK 的 Key 保留原有分组。保留新增的会话列及生产备份。
 
-`deploy.py` 要求干净源码构建的包与独立提供的 SHA256，验证架构、版本和逐文件清单。它将文件安装到新版本目录，停止应用、生成维护窗口备份、切换 current、启动并检查公开版本接口。
+`deploy.py` 要求干净源码构建的包与独立提供的 SHA256，验证架构、版本和逐文件清单。它会将归档解包到按 SHA256 命名的持久 staged release。再次使用同一摘要时先验证并复用该目录，避免重复解包。备份成功后才将 staged release 移入版本目录，停止应用、切换 `current`、启动并检查公开版本接口。
 
 ```sh
 sudo python3 deploy.py /protected/sub2api_VERSION_linux_amd64.tar.gz \
   --sha256 VERIFIED_SHA256 --database sub2api
 ```
 
-备份成功后、切换程序前，脚本将版本、源码 commit、旧/新程序目录、备份位置和迁移指纹原子写入并持久化到 `/opt/sub2api/last-deployment.json`；该记录会继续更新发布阶段。
+备份成功后、切换程序前，脚本将版本、源码 commit、旧/新程序目录、备份位置、备份 SHA256、版本迁移指纹和数据库迁移指纹原子写入并持久化到 `/opt/sub2api/last-deployment.json`。记录包含递增的 `attempt`、`failed_phase`、`auto_rollback`、`rollback_reason`、健康版本和备份信息，并在每个关键阶段继续原子更新。记录只保存备份路径、校验和等定位信息，不保存密钥或命令输出。部署脚本会实际读取备份旁车 `.sha256`，再分块重算备份文件，摘要不一致即视为备份失败。
 
-新程序激活后的任何失败都会保持应用停止，不会自动恢复旧程序。上游包含非事务索引迁移，失败时可能已经改变数据库但尚未写入迁移清单，因此清单未变不能证明可安全回滚。应先查看阶段记录与日志，再决定兼容性回退或按记录的成套备份恢复；软链接回退不等于数据库回退。若备份失败、尚未激活新程序，脚本会恢复原来运行的服务。
+备份失败时，脚本保留 staged release 并尝试恢复部署前的服务状态，恢复结果写入记录。暂存目录移动、`current` 原子切换或记录落盘失败时也会先尝试恢复原服务。新程序启动或健康检查失败时，脚本先停止服务并记录失败现场。自动回滚前会核对原子记录仍属于本次 attempt，以及 `current` 仍指向本次 target，防止迟到回滚覆盖后续发布。只有前后版本的 `migration_fingerprint` 相同且有效、迁移签名前后相同、`previous_release` 存在且通过完整 manifest 校验时才自动原子切回旧程序，启动旧程序并重新健康检查。跨迁移发布即使数据库签名前后相同也禁止自动代码回滚。上游包含非事务索引迁移，迁移可能已改变数据库但尚未写入迁移清单，因此签名未变仍需结合备份和日志判断。迁移指纹变化或缺失、迁移签名变化、旧程序无法验证或旧程序健康失败时禁止自动代码回滚，保留停服现场并提示人工或成套备份恢复。
+
+显式回滚只使用 `last-deployment.json` 的 `previous_release`。
+
+```sh
+sudo python3 deploy.py rollback --database sub2api
+```
+
+脚本在执行前核对 `current` 是否指向记录的 `target_release`，核对目标和旧版本均为 releases 的直属真实目录，复核迁移签名与当前数据库一致，并要求服务处于 active。通过后停止服务，原子切换到 `previous_release`，启动并健康验收。任一步失败都会再次停服，并把 `phase`、`failed_phase`、`service_stop_state`、当前链接和 `rollback_reason` 原子写入记录。命令没有任意路径或 shell 参数。所有 deploy 和 rollback 命令共用 `/run/lock/sub2api-deploy.lock`，拿不到锁立即退出。
 
 此脚本针对已完成原生安装的后续发布；首次容器迁移应先完成隔离恢复演练，停旧应用后再做最终dump和Redis快照，保留旧目录与容器直到验收完成。切换后只禁用旧sub2api相关容器的重启策略，不停止同机其他业务。

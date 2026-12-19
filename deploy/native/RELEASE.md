@@ -18,8 +18,8 @@
 1. 在发布候选提交上运行 `native-checks.yml` 覆盖的原生构建和定制功能检查，并按改动补充前后端回归。GitHub Actions 不可用时，使用相同工具链在本机或独立执行机完成对应检查，记录实际结果。
 2. 对比线上提交与候选提交的 `backend/migrations/`，检查新增、重名或内容变更的迁移。涉及迁移时，按运维文档在隔离恢复库验证启动、迁移和受影响功能，记录旧程序与迁移后数据库的兼容性。隔离实例须阻断外连并关闭账号自动刷新。 [恢复演练](OPERATIONS.md#恢复演练)
 3. 确认 `aibj` 上的最终提交通过检查并已同步到 fork。从该提交的干净工作树构建。版本为 `X.Y.Z-aibj.N`，其中 `X.Y.Z` 取候选已合入的官方发布标签，本地定制沿用当前上游版本。`N` 延续已发定制版的序号，跨上游版本继续递增。分配前核对线上记录、服务器发布目录和已发标签，避免重用。
-4. 使用 [build.sh](build.sh) 显式传入 `VERSION`，核对 `TARGET_ARCH` 与服务器架构一致。通过 GitHub Actions 生成正式构建包时，`native-release.yml` 使用 `native-vX.Y.Z-aibj.N` 标签，其产物发布与服务器部署是两个步骤。 [构建与 CI](BUILD.md)
-5. 校验产物 SHA256，确认 `manifest.json` 中 `version`、`commit`、`os`、`arch` 与计划一致，且 `build_type` 为 `source`、`dirty_source` 为 `false`。记录版本、提交、测试结论和归档 SHA256。
+4. 使用 [build.sh](build.sh) 显式传入 `VERSION`，核对 `TARGET_ARCH` 与服务器架构一致。构建清单还记录 `migration_fingerprint`，它由嵌入的迁移文件名和内容计算。通过 GitHub Actions 生成正式构建包时，`native-release.yml` 使用 `native-vX.Y.Z-aibj.N` 标签，其产物发布与服务器部署是两个步骤。 [构建与 CI](BUILD.md)
+5. 校验产物 SHA256，确认 `manifest.json` 中 `version`、`commit`、`os`、`arch` 与计划一致，且 `build_type` 为 `source`、`dirty_source` 为 `false`，`migration_fingerprint` 为有效 SHA256。记录版本、提交、测试结论和归档 SHA256。
 
 ## 3. 部署与验收
 
@@ -30,9 +30,16 @@
      --sha256 "$expected_sha256" --database sub2api
    ```
 
-   `archive` 为服务器上归档的绝对路径，`expected_sha256` 为可信构建端记录的摘要。脚本校验包后停止应用，生成维护窗口加密备份，切换 `current`，启动服务并检查版本。 [部署脚本](deploy.py)
-2. 核对 `/opt/sub2api/last-deployment.json` 的 `phase` 为 `completed`，版本、提交和目标目录与计划一致，且 `backup` 指向有效的加密备份。涉及迁移时，确认预期迁移在 `schema_migrations` 中。检查 `systemctl is-active sub2api.service`、公开接口 `/api/v1/settings/public` 的版本、启动日志及本次改动涉及的功能。
-3. 发布或验收失败时先保留所有发布目录，检查发布记录和服务日志。只有确认旧程序兼容当前数据库时才切回旧程序。需要回退数据时，使用同次发布的成套备份按恢复流程处理。迁移指纹相同也不能单独作为回滚依据。 [运维与恢复](OPERATIONS.md)
+   `archive` 为服务器上归档的绝对路径，`expected_sha256` 为可信构建端记录的摘要。脚本校验包后停止应用，生成维护窗口加密备份，切换 `current`，启动服务并检查版本。已经正确解包的同摘要 staged release 会复用。 [部署脚本](deploy.py)
+2. 核对 `/opt/sub2api/last-deployment.json` 的 `phase` 为 `completed`，版本、提交和目标目录与计划一致，且 `backup` 指向有效的加密备份。记录还应包含 `attempt`、`failed_phase`、`auto_rollback`、`rollback_reason`、健康版本和备份信息。涉及迁移时，确认预期迁移在 `schema_migrations` 中。检查 `systemctl is-active sub2api.service`、公开接口 `/api/v1/settings/public` 的版本、启动日志及本次改动涉及的功能。
+3. 新程序启动或健康检查失败时，脚本先记录失败现场并停止服务。自动回滚切换前会再次核对发布记录所有权和 `current` 仍指向本次 `target_release`，防止迟到回滚覆盖后续发布。只有前后版本具有相同且有效的 `migration_fingerprint`、数据库迁移签名前后相同，且记录中的 `previous_release` 位于 releases 直属目录、文件清单和摘要均可验证时，脚本才会原子切回旧版本，启动旧服务并再次健康检查。跨迁移发布、迁移指纹缺失、迁移签名变化、旧版本无法验证或旧版本健康失败时禁止自动代码回滚，保留停服现场，并按记录的备份恢复流程处理。
+4. 可以显式回滚到最近一次记录的 `previous_release`。
+
+   ```sh
+   sudo python3 /opt/sub2api/ops/deploy.py rollback --database sub2api
+   ```
+
+   回滚前脚本校验 `current`、`target_release`、`previous_release`、迁移签名、迁移指纹和服务状态。命令不接受任意目标路径。原子切换后会启动旧版本并进行健康验收，失败时会再次停服，记录 `rollback_failed_stopped` 或停服失败状态、当前链接和错误原因，保留现场供人工恢复。 [运维与恢复](OPERATIONS.md)
 
 ## 4. 清理服务器历史版本
 

@@ -51,89 +51,419 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(current.resolve(), new.resolve())
             self.assertTrue(old.is_dir())
 
+    def test_health_urls_are_fixed_loopback_routes(self):
+        self.assertEqual(deploy._health_urls('http://127.0.0.1:8080'), [
+            'http://127.0.0.1:8080/health',
+            'http://127.0.0.1:8080/setup/status',
+            'http://127.0.0.1:8080/api/v1/settings/public',
+        ])
+        self.assertEqual(deploy._health_urls('http://localhost:8080/api/v1/settings/public'), [
+            'http://localhost:8080/health',
+            'http://localhost:8080/setup/status',
+            'http://localhost:8080/api/v1/settings/public',
+        ])
+        for url in (
+            'https://sub2api.example',
+            'http://example.com',
+            'http://127.0.0.1:8080/prefix',
+            'http://127.0.0.1:8080/api/v1/settings/public?x=1',
+        ):
+            with self.assertRaises(ValueError):
+                deploy._health_urls(url)
 
-class DeploymentFailureTests(unittest.TestCase):
-    def run_deployment(self, *, healthy, backup_fails=False):
+    def test_reuses_valid_staged_release(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            old = root / 'releases' / '1.0.0'
-            old.mkdir(parents=True)
-            current = root / 'current'
-            current.symlink_to(old)
-            args = SimpleNamespace(root=str(root), archive=root / 'release.tar.gz', sha256='0' * 64,
-                                   database='example', service='example.service', health_url='http://localhost')
+            releases = root / 'releases'
+            releases.mkdir()
+            archive = root / 'release.tar.gz'
+            archive.write_bytes(b'archive')
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
             calls = []
-            records_at_start = []
+            manifest = self._manifest('1.0.1', {'sub2api': b'binary'})
 
-            def command(command):
-                calls.append(command)
-                if command[0] == '/usr/local/sbin/sub2api-backup':
-                    if backup_fails:
-                        raise RuntimeError('injected backup failure')
-                    return b'/protected/before-release.tar.gz.gpg\n'
-                if command == ['systemctl', 'start', 'example.service'] and not backup_fails:
-                    records_at_start.append(json.loads((root / 'last-deployment.json').read_text()))
-                return b''
+            def unpack(_archive, _digest, destination):
+                calls.append(destination)
+                self._write_release(destination, manifest)
+                return manifest
 
-            manifest = {'version': '1.0.1', 'commit': 'source-commit'}
-            activate = deploy.activate
+            with patch.object(deploy, 'verify_release', side_effect=unpack):
+                first, first_manifest, reused = deploy.prepare_release(archive, digest, releases)
+                second, second_manifest, reused_again = deploy.prepare_release(archive, digest, releases)
+            self.assertEqual(first, second)
+            self.assertEqual(first_manifest['version'], second_manifest['version'])
+            self.assertFalse(reused)
+            self.assertTrue(reused_again)
+            self.assertEqual(len(calls), 1)
 
-            def activate_after_record(target, link):
-                saved = json.loads((root / 'last-deployment.json').read_text())
-                self.assertEqual(saved['phase'], 'prepared')
-                self.assertEqual(saved['backup'], '/protected/before-release.tar.gz.gpg')
-                self.assertEqual(link.resolve(), old.resolve())
-                activate(target, link)
+    @staticmethod
+    def _manifest(version, files):
+        return {
+            'version': version, 'commit': 'commit-' + version, 'os': 'linux',
+            'arch': {'x86_64': 'amd64', 'aarch64': 'arm64', 'arm64': 'arm64'}.get(__import__('os').uname().machine),
+            'build_type': 'source', 'dirty_source': False,
+            'migration_fingerprint': '1' * 64,
+            'files': {name: hashlib.sha256(data).hexdigest() for name, data in files.items()},
+            '_payload': files,
+        }
 
-            with patch.object(deploy, 'verify_release', return_value=manifest), \
-                 patch.object(deploy, 'activate', side_effect=activate_after_record), \
-                 patch.object(deploy, 'run', side_effect=command), \
-                 patch.object(deploy.subprocess, 'run', return_value=SimpleNamespace(returncode=0)), \
-                 patch.object(deploy, 'migration_signature', return_value='unchanged'), \
-                 patch.object(deploy, 'health', return_value=healthy):
-                if healthy and not backup_fails:
-                    deploy.deploy(args)
-                else:
-                    with self.assertRaisesRegex(RuntimeError, 'backup failure' if backup_fails else 'without automatic rollback'):
-                        deploy.deploy(args)
-            record_path = root / 'last-deployment.json'
-            record = json.loads(record_path.read_text()) if record_path.exists() else None
-            return calls, records_at_start, record, current.resolve().name
+    @classmethod
+    def _write_release(cls, directory, manifest):
+        directory.mkdir(parents=True, exist_ok=True)
+        payload_manifest = {k: v for k, v in manifest.items() if k != '_payload'}
+        (directory / 'manifest.json').write_text(json.dumps(payload_manifest))
+        for name, data in manifest['_payload'].items():
+            path = directory / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
 
-    def test_failed_health_with_unchanged_migrations_keeps_service_stopped(self):
-        calls, starts, record, current = self.run_deployment(healthy=False)
-        self.assertEqual(current, '1.0.1')
-        self.assertEqual(calls.count(['systemctl', 'start', 'example.service']), 1)
-        self.assertEqual(calls[-1], ['systemctl', 'stop', 'example.service'])
+
+class DeploymentTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.root = Path(self.directory.name)
+        self.releases = self.root / 'releases'
+        self.releases.mkdir()
+        self.old = self.releases / '1.0.0'
+        self.new = self.releases / '1.0.1'
+        self._write_release(self.old, '1.0.0')
+        self._write_release(self.new, '1.0.1')
+        (self.root / 'current').symlink_to(self.old)
+        self.args = SimpleNamespace(root=str(self.root), archive=self.root / 'release.tar.gz', sha256='a' * 64,
+                                    database='example', service='example.service', health_url='http://localhost')
+
+    def tearDown(self):
+        self.directory.cleanup()
+
+    def _write_release(self, path, version):
+        data = b'binary-' + version.encode()
+        manifest = {
+            'version': version, 'commit': 'commit-' + version, 'os': 'linux', 'arch': {'x86_64': 'amd64', 'aarch64': 'arm64', 'arm64': 'arm64'}.get(__import__('os').uname().machine),
+            'build_type': 'source', 'dirty_source': False, 'migration_fingerprint': '1' * 64,
+            'files': {'sub2api': hashlib.sha256(data).hexdigest()},
+        }
+        path.mkdir(parents=True, exist_ok=True)
+        (path / 'sub2api').write_bytes(data)
+        (path / 'manifest.json').write_text(json.dumps(manifest))
+
+    def _run_deployment(self, health_results, migration_results=('same', 'same'), backup_fails=False):
+        stage = self.releases / '.staged-input'
+        self._write_release(stage, '1.0.1')
+        calls = []
+
+        def command(command):
+            calls.append(command)
+            if command[0] == '/usr/local/sbin/sub2api-backup':
+                if backup_fails:
+                    raise RuntimeError('injected backup failure')
+                return b'/protected/before-release.tar.gz.gpg\n'
+            return b''
+
+        with patch.object(deploy, 'prepare_release', return_value=(stage, deploy.verify_installed_release(stage, self.releases), False)), \
+             patch.object(deploy, 'run', side_effect=command), \
+             patch.object(deploy.subprocess, 'run', return_value=SimpleNamespace(returncode=0)), \
+             patch.object(deploy, 'migration_signature', side_effect=list(migration_results)), \
+             patch.object(deploy, 'health', side_effect=list(health_results)):
+            return calls, deploy.deploy(self.args)
+
+    def _backup_output(self):
+        protected = self.root / 'protected'
+        protected.mkdir(exist_ok=True)
+        archive = protected / 'before-release.tar.gz.gpg'
+        archive.write_bytes(b'verified backup')
+        archive.with_name(archive.name + '.sha256').write_text(
+            hashlib.sha256(archive.read_bytes()).hexdigest() + '  ' + archive.name + '\n'
+        )
+        return str(archive).encode() + b'\n'
+
+    def test_health_failure_automatically_rolls_back_when_migration_is_unchanged(self):
+        stage = self.releases / '.staged-input'
+        self._write_release(stage, '1.0.1')
+        calls = []
+
+        def command(command):
+            calls.append(command)
+            if command[0] == '/usr/local/sbin/sub2api-backup':
+                return self._backup_output()
+            return b''
+
+        with patch.object(deploy, 'prepare_release', return_value=(stage, deploy.verify_installed_release(stage, self.releases), False)), \
+             patch.object(deploy, 'run', side_effect=command), \
+             patch.object(deploy.subprocess, 'run', return_value=SimpleNamespace(returncode=0)), \
+             patch.object(deploy, 'migration_signature', side_effect=['same', 'same']), \
+             patch.object(deploy, 'health', side_effect=[False, True]):
+            with self.assertRaisesRegex(RuntimeError, 'automatically rolled back'):
+                deploy.deploy(self.args)
+        record = json.loads((self.root / 'last-deployment.json').read_text())
+        self.assertEqual((self.root / 'current').resolve(), self.old.resolve())
+        self.assertEqual(record['phase'], 'rolled_back')
+        self.assertTrue(record['auto_rollback'])
+        self.assertEqual(record['failed_phase'], 'activated')
+        self.assertEqual(record['rollback_health_version'], '1.0.0')
+        self.assertEqual(calls.count(['systemctl', 'start', 'example.service']), 2)
+
+    def test_migration_change_keeps_service_stopped(self):
+        stage = self.releases / '.staged-input'
+        self._write_release(stage, '1.0.1')
+        backup_output = self._backup_output()
+        with patch.object(deploy, 'prepare_release', return_value=(stage, deploy.verify_installed_release(stage, self.releases), False)), \
+             patch.object(deploy, 'run', return_value=backup_output), \
+             patch.object(deploy.subprocess, 'run', return_value=SimpleNamespace(returncode=0)), \
+             patch.object(deploy, 'migration_signature', side_effect=['before', 'after']), \
+             patch.object(deploy, 'health', return_value=False):
+            with self.assertRaisesRegex(RuntimeError, 'without automatic rollback'):
+                deploy.deploy(self.args)
+        record = json.loads((self.root / 'last-deployment.json').read_text())
+        self.assertEqual((self.root / 'current').resolve(), self.new.resolve())
         self.assertEqual(record['phase'], 'failed_stopped')
-        self.assertEqual(record['migration_signature_after'], 'unchanged')
-        self.assertEqual(starts[0]['backup'], '/protected/before-release.tar.gz.gpg')
-        self.assertEqual(starts[0]['phase'], 'activated')
+        self.assertFalse(record['auto_rollback'])
+        self.assertIn('changed', record['rollback_reason'])
 
-    def test_success_records_backup_before_start_and_completed_after_health(self):
-        calls, starts, record, current = self.run_deployment(healthy=True)
-        self.assertEqual(current, '1.0.1')
-        self.assertEqual(record['phase'], 'completed')
-        self.assertTrue(record['previous_release'].endswith('/1.0.0'))
-        self.assertEqual(starts[0]['phase'], 'activated')
-        self.assertEqual(starts[0]['backup'], record['backup'])
-        self.assertEqual(calls[-1], ['systemctl', 'start', 'example.service'])
+    def test_migration_fingerprint_change_forbids_auto_rollback_even_same_db_signature(self):
+        stage = self.releases / '.staged-input'
+        self._write_release(stage, '1.0.2')
+        changed = json.loads((stage / 'manifest.json').read_text())
+        changed['migration_fingerprint'] = '2' * 64
+        (stage / 'manifest.json').write_text(json.dumps(changed))
+        backup_output = self._backup_output()
 
-    def test_backup_failure_preserves_and_restarts_old_program(self):
-        calls, starts, record, current = self.run_deployment(healthy=False, backup_fails=True)
-        self.assertEqual(current, '1.0.0')
-        self.assertEqual(calls[-1], ['systemctl', 'start', 'example.service'])
-        self.assertIsNone(record)
-        self.assertEqual(starts, [])
+        def command(command):
+            if command[0] == '/usr/local/sbin/sub2api-backup':
+                return backup_output
+            return b''
 
-    def test_recovery_record_is_visible_before_activation(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            record = {'phase': 'prepared', 'backup': '/protected/recovery.tar.gz.gpg'}
-            deploy.record_deployment(root, record)
-            self.assertEqual(json.loads((root / 'last-deployment.json').read_text()), record)
-            self.assertEqual(list(root.glob('.deployment-*')), [])
-            self.assertEqual((root / 'last-deployment.json').stat().st_mode & 0o777, 0o600)
+        with patch.object(deploy, 'prepare_release', return_value=(stage, deploy.verify_installed_release(stage, self.releases), False)), \
+             patch.object(deploy, 'run', side_effect=command), \
+             patch.object(deploy.subprocess, 'run', return_value=SimpleNamespace(returncode=0)), \
+             patch.object(deploy, 'migration_signature', side_effect=['same', 'same']), \
+             patch.object(deploy, 'health', return_value=False):
+            with self.assertRaisesRegex(RuntimeError, 'without automatic rollback'):
+                deploy.deploy(self.args)
+        saved = json.loads((self.root / 'last-deployment.json').read_text())
+        self.assertFalse(saved['auto_rollback'])
+        self.assertIn('fingerprint', saved['rollback_reason'])
+        self.assertEqual((self.root / 'current').resolve(), (self.releases / '1.0.2').resolve())
+
+    def test_backup_failure_restores_old_service(self):
+        stage = self.releases / '.staged-input'
+        self._write_release(stage, '1.0.1')
+        calls = []
+
+        def command(command):
+            calls.append(command)
+            if command[0] == '/usr/local/sbin/sub2api-backup':
+                raise RuntimeError('injected backup failure')
+            return b''
+
+        with patch.object(deploy, 'prepare_release', return_value=(stage, deploy.verify_installed_release(stage, self.releases), False)), \
+             patch.object(deploy, 'run', side_effect=command), \
+             patch.object(deploy.subprocess, 'run', return_value=SimpleNamespace(returncode=0)), \
+             patch.object(deploy, 'migration_signature', return_value='same'):
+            with self.assertRaisesRegex(RuntimeError, 'backup failed'):
+                deploy.deploy(self.args)
+        self.assertEqual((self.root / 'current').resolve(), self.old.resolve())
+        self.assertIn(['systemctl', 'start', 'example.service'], calls)
+        record = json.loads((self.root / 'last-deployment.json').read_text())
+        self.assertEqual(record['phase'], 'backup_failed')
+        self.assertIsNone(record['backup'])
+
+    def test_explicit_rollback_success(self):
+        record = {
+            'attempt': 1, 'version': '1.0.1', 'target_release': str(self.new), 'previous_release': str(self.old),
+            'migration_signature_before': 'same', 'migration_signature_after': 'same',
+            'migration_fingerprint': '1' * 64, 'previous_migration_fingerprint': '1' * 64,
+            'phase': 'completed',
+            'backup': '/protected/before-release.tar.gz.gpg', 'backup_info': {'path': '/protected/before-release.tar.gz.gpg'},
+        }
+        (self.root / 'last-deployment.json').write_text(json.dumps(record))
+        (self.root / 'current').unlink()
+        (self.root / 'current').symlink_to(self.new)
+        args = SimpleNamespace(root=str(self.root), database='example', service='example.service', health_url='http://localhost')
+        with patch.object(deploy, 'migration_signature', return_value='same'), \
+             patch.object(deploy.subprocess, 'run', return_value=SimpleNamespace(returncode=0)), \
+             patch.object(deploy, 'run', return_value=b''), \
+             patch.object(deploy, 'health', return_value=True):
+            deploy.rollback(args)
+        saved = json.loads((self.root / 'last-deployment.json').read_text())
+        self.assertEqual((self.root / 'current').resolve(), self.old.resolve())
+        self.assertEqual(saved['phase'], 'rollback_completed')
+        self.assertEqual(saved['health_version'], '1.0.0')
+
+    def test_explicit_rollback_failure_keeps_failure_record(self):
+        record = {
+            'attempt': 1, 'version': '1.0.1', 'target_release': str(self.new), 'previous_release': str(self.old),
+            'migration_signature_before': 'same', 'migration_signature_after': 'same',
+            'migration_fingerprint': '1' * 64, 'previous_migration_fingerprint': '1' * 64,
+            'phase': 'completed',
+        }
+        (self.root / 'last-deployment.json').write_text(json.dumps(record))
+        (self.root / 'current').unlink()
+        (self.root / 'current').symlink_to(self.new)
+        args = SimpleNamespace(root=str(self.root), database='example', service='example.service', health_url='http://localhost')
+        calls = []
+
+        def command(command):
+            calls.append(command)
+            return b''
+
+        with patch.object(deploy, 'migration_signature', return_value='same'), \
+             patch.object(deploy.subprocess, 'run', return_value=SimpleNamespace(returncode=0)), \
+             patch.object(deploy, 'run', side_effect=command), \
+             patch.object(deploy, 'health', return_value=False):
+            with self.assertRaisesRegex(RuntimeError, 'explicit rollback failed'):
+                deploy.rollback(args)
+        saved = json.loads((self.root / 'last-deployment.json').read_text())
+        self.assertEqual(saved['phase'], 'rollback_failed_stopped')
+        self.assertEqual(saved['service_stop_state'], 'stopped')
+        self.assertEqual(calls.count(['systemctl', 'stop', 'example.service']), 2)
+        self.assertEqual((self.root / 'current').resolve(), self.old.resolve())
+
+    def test_automatic_rollback_cannot_overwrite_a_later_release(self):
+        later = self.releases / '1.0.2'
+        self._write_release(later, '1.0.2')
+        stale_record = {
+            'attempt': 1, 'version': '1.0.1', 'target_release': str(self.new),
+            'previous_release': str(self.old), 'migration_signature_before': 'same',
+            'phase': 'failed_stopped',
+        }
+        later_record = {
+            'attempt': 2, 'version': '1.0.2', 'target_release': str(later),
+            'previous_release': str(self.new), 'phase': 'completed',
+        }
+        (self.root / 'last-deployment.json').write_text(json.dumps(later_record))
+        (self.root / 'current').unlink()
+        (self.root / 'current').symlink_to(later)
+        args = SimpleNamespace(root=str(self.root), service='example.service', health_url='http://localhost')
+
+        with patch.object(deploy, 'run', side_effect=AssertionError('stale rollback must not run commands')):
+            rolled_back = deploy._automatic_rollback(
+                self.root, stale_record, self.old, self.new, self.releases, args, 'same'
+            )
+
+        self.assertFalse(rolled_back)
+        self.assertEqual((self.root / 'current').resolve(), later.resolve())
+        self.assertEqual(json.loads((self.root / 'last-deployment.json').read_text()), later_record)
+
+    def test_deployment_lock_is_exclusive(self):
+        lock_path = self.root / 'deploy.lock'
+        with deploy.deployment_lock(lock_path):
+            with self.assertRaisesRegex(RuntimeError, 'already running'):
+                with deploy.deployment_lock(lock_path):
+                    pass
+
+    def test_recovery_record_is_atomic_and_private(self):
+        record = {'phase': 'prepared', 'backup': '/protected/recovery.tar.gz.gpg', 'secret': None}
+        deploy.record_deployment(self.root, record)
+        self.assertEqual(json.loads((self.root / 'last-deployment.json').read_text()), record)
+        self.assertEqual(list(self.root.glob('.deployment-*')), [])
+        self.assertEqual((self.root / 'last-deployment.json').stat().st_mode & 0o777, 0o600)
+
+    def test_backup_reference_requires_matching_sidecar_checksum(self):
+        archive = self.root / 'backup.tar.gz.gpg'
+        archive.write_bytes(b'backup')
+        archive.with_name(archive.name + '.sha256').write_text('0' * 64 + '  ' + archive.name + '\n')
+        with self.assertRaisesRegex(RuntimeError, 'checksum mismatch'):
+            deploy._backup_reference(str(archive).encode() + b'\n')
+
+    def test_staged_release_binding_is_checked_against_archive(self):
+        archive = self.root / 'release.tar.gz'
+        archive.write_bytes(b'archive')
+        archive_digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        stage = self.releases / ('.staged-' + archive_digest)
+        stage.mkdir()
+        manifest = {
+            'archive_sha256': 'b' * 64, 'version': '1.0.1', 'commit': 'commit-1.0.1'
+        }
+        (stage.with_name(stage.name + '.binding.json')).write_text(json.dumps(manifest))
+        self._write_release(stage, '1.0.1')
+        with self.assertRaisesRegex(ValueError, 'binding mismatch'):
+            deploy.prepare_release(archive, archive_digest, self.releases)
+
+    def test_install_failure_restores_active_previous_service(self):
+        stage = self.releases / '.staged-input'
+        self._write_release(stage, '1.0.2')
+        target = self.releases / '1.0.2'
+        backup_output = self._backup_output()
+        calls = []
+        real_replace = deploy.os.replace
+
+        def command(command):
+            calls.append(command)
+            if command[0] == '/usr/local/sbin/sub2api-backup':
+                return backup_output
+            return b''
+
+        def replace(source, destination):
+            if Path(destination) == target:
+                raise OSError('injected release install failure')
+            return real_replace(source, destination)
+
+        with patch.object(deploy, 'prepare_release', return_value=(stage, deploy.verify_installed_release(stage, self.releases), False)), \
+             patch.object(deploy, 'run', side_effect=command), \
+             patch.object(deploy.subprocess, 'run', return_value=SimpleNamespace(returncode=0)), \
+             patch.object(deploy, 'migration_signature', return_value='same'), \
+             patch.object(deploy.os, 'replace', side_effect=replace):
+            with self.assertRaisesRegex(RuntimeError, 'previous service restore was attempted'):
+                deploy.deploy(self.args)
+        self.assertEqual((self.root / 'current').resolve(), self.old.resolve())
+        self.assertIn(['systemctl', 'start', 'example.service'], calls)
+        saved = json.loads((self.root / 'last-deployment.json').read_text())
+        self.assertEqual(saved['phase'], 'install_failed')
+        self.assertEqual(saved['service_restore']['state'], 'started')
+
+    def test_activation_replace_failure_restores_active_previous_service(self):
+        stage = self.releases / '.staged-input'
+        self._write_release(stage, '1.0.2')
+        target = self.releases / '1.0.2'
+        current = self.root / 'current'
+        backup_output = self._backup_output()
+        calls = []
+        real_replace = deploy.os.replace
+
+        def command(command):
+            calls.append(command)
+            if command[0] == '/usr/local/sbin/sub2api-backup':
+                return backup_output
+            return b''
+
+        def replace(source, destination):
+            if Path(destination) == current:
+                raise OSError('injected current activation failure')
+            return real_replace(source, destination)
+
+        with patch.object(deploy, 'prepare_release', return_value=(stage, deploy.verify_installed_release(stage, self.releases), False)), \
+             patch.object(deploy, 'run', side_effect=command), \
+             patch.object(deploy.subprocess, 'run', return_value=SimpleNamespace(returncode=0)), \
+             patch.object(deploy, 'migration_signature', return_value='same'), \
+             patch.object(deploy.os, 'replace', side_effect=replace):
+            with self.assertRaisesRegex(RuntimeError, 'previous service was restored'):
+                deploy.deploy(self.args)
+        self.assertEqual(current.resolve(), self.old.resolve())
+        self.assertIn(['systemctl', 'start', 'example.service'], calls)
+        saved = json.loads((self.root / 'last-deployment.json').read_text())
+        self.assertEqual(saved['phase'], 'failed_restored')
+
+    def test_record_write_failure_before_activation_restores_active_previous_service(self):
+        stage = self.releases / '.staged-input'
+        self._write_release(stage, '1.0.2')
+        backup_output = self._backup_output()
+        calls = []
+
+        def command(command):
+            calls.append(command)
+            if command[0] == '/usr/local/sbin/sub2api-backup':
+                return backup_output
+            return b''
+
+        with patch.object(deploy, 'prepare_release', return_value=(stage, deploy.verify_installed_release(stage, self.releases), False)), \
+             patch.object(deploy, 'run', side_effect=command), \
+             patch.object(deploy.subprocess, 'run', return_value=SimpleNamespace(returncode=0)), \
+             patch.object(deploy, 'migration_signature', return_value='same'), \
+             patch.object(deploy, 'record_deployment', side_effect=OSError('injected durable record failure')):
+            with self.assertRaisesRegex(RuntimeError, 'previous service was restored'):
+                deploy.deploy(self.args)
+        self.assertEqual((self.root / 'current').resolve(), self.old.resolve())
+        self.assertIn(['systemctl', 'start', 'example.service'], calls)
 
 
 if __name__ == '__main__':

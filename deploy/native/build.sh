@@ -43,16 +43,31 @@ CGO_ENABLED=0 GOOS=linux GOARCH="$TARGET_ARCH" go build -tags embed -trimpath \
   -o "$STAGING/sub2api" ./cmd/server
 cp -R "$ROOT/backend/resources" "$STAGING/resources"
 cp "$ROOT/LICENSE" "$STAGING/LICENSE"
-python3 - "$STAGING" "$VERSION" "$COMMIT" "$BUILD_DATE" "$TARGET_ARCH" "$GO_VERSION" "$DIRTY" <<'PY'
+python3 - "$STAGING" "$VERSION" "$COMMIT" "$BUILD_DATE" "$TARGET_ARCH" "$GO_VERSION" "$DIRTY" "$ROOT/backend/migrations" <<'PY'
 import hashlib, json, pathlib, sys
-root, version, commit, date, arch, go_version, dirty = sys.argv[1:]
+root, version, commit, date, arch, go_version, dirty, migrations = sys.argv[1:]
 root = pathlib.Path(root)
-files = {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
+migrations = pathlib.Path(migrations)
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with path.open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(block)
+    return digest.hexdigest()
+files = {str(p.relative_to(root)): sha256_file(p)
          for p in sorted(root.rglob('*')) if p.is_file()}
+migration_digest = hashlib.sha256()
+for path in sorted(migrations.glob('*.sql')):
+    migration_digest.update(path.name.encode('utf-8'))
+    migration_digest.update(b'\0')
+    with path.open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            migration_digest.update(block)
 (root / 'manifest.json').write_text(json.dumps({
     'version': version, 'commit': commit, 'built_at': date, 'os': 'linux',
     'arch': arch, 'go_version': go_version, 'build_type': 'source',
-    'dirty_source': dirty == 'true', 'files': files,
+    'dirty_source': dirty == 'true', 'migration_fingerprint': migration_digest.hexdigest(),
+    'files': files,
 }, indent=2) + '\n')
 PY
 ARCHIVE="sub2api_${VERSION}_linux_${TARGET_ARCH}.tar.gz"
@@ -60,7 +75,11 @@ COPYFILE_DISABLE=1 tar -czf "$OUTPUT_DIR/$ARCHIVE" -C "$STAGING" sub2api resourc
 python3 - "$OUTPUT_DIR" "$ARCHIVE" <<'PY'
 import hashlib, pathlib, sys
 directory, name = pathlib.Path(sys.argv[1]), sys.argv[2]
-digest = hashlib.sha256((directory / name).read_bytes()).hexdigest()
+digest_object = hashlib.sha256()
+with (directory / name).open('rb') as stream:
+    for block in iter(lambda: stream.read(1024 * 1024), b''):
+        digest_object.update(block)
+digest = digest_object.hexdigest()
 (directory / (name + '.sha256')).write_text(f'{digest}  {name}\n')
 (directory / 'checksums.txt').write_text(f'{digest}  {name}\n')
 print(directory / name)

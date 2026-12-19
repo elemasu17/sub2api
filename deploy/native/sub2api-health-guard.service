@@ -1,0 +1,22 @@
+[Unit]
+Description=Sub2API local health guard
+After=local-fs.target network.target postgresql.service redis-server.service
+RequiresMountsFor=/opt/sub2api /var/lib/sub2api
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/local/sbin/sub2api-health-guard run
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/var/lib/sub2api/health-guard /run/lock
+MemoryMax=128M
+CPUQuota=20%
+TasksMax=64
+TimeoutStartSec=30s
+UMask=0077
