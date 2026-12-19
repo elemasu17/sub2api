@@ -3,7 +3,7 @@
  * 用户侧「可用渠道」聚合查询：渠道 + 用户可访问的分组 + 支持模型（含定价）。
  */
 
-import { apiClient } from './client'
+import { getWithRetry } from './client'
 import type { BillingMode } from '@/constants/channel'
 
 export interface UserAvailableGroup {
@@ -79,9 +79,9 @@ export interface UserAvailableChannel {
 
 /** 列出当前用户可见的「可用渠道」（与 /groups/available 保持一致，返回平数组）。 */
 export async function getAvailable(options?: { signal?: AbortSignal }): Promise<UserAvailableChannel[]> {
-  const { data } = await apiClient.get<UserAvailableChannel[]>('/channels/available', {
+  const { data } = await getWithRetry<UserAvailableChannel[]>('/channels/available', {
     signal: options?.signal
-  })
+  }, { signal: options?.signal })
   return data
 }
 

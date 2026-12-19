@@ -3,7 +3,7 @@
  * Handles CRUD operations for user API keys
  */
 
-import { apiClient } from './client'
+import { apiClient, getWithRetry } from './client'
 import type { ApiKey, CreateApiKeyRequest, UpdateApiKeyRequest, PaginatedResponse } from '@/types'
 
 /**
@@ -28,10 +28,10 @@ export async function list(
     signal?: AbortSignal
   }
 ): Promise<PaginatedResponse<ApiKey>> {
-  const { data } = await apiClient.get<PaginatedResponse<ApiKey>>('/keys', {
+  const { data } = await getWithRetry<PaginatedResponse<ApiKey>>('/keys', {
     params: { page, page_size: pageSize, ...filters },
     signal: options?.signal
-  })
+  }, { signal: options?.signal })
   return data
 }
 

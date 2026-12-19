@@ -225,6 +225,42 @@ describe('API Client', () => {
     })
   })
 
+  describe('幂等 GET 容错', () => {
+    it('瞬时 503 会退避重试并返回后续成功响应', async () => {
+      const mod = await import('@/api/client')
+      const adapter = vi.fn()
+        .mockRejectedValueOnce({
+          response: { status: 503, data: { message: 'temporarily unavailable' } },
+          config: { url: '/groups/available' },
+        })
+        .mockResolvedValueOnce({
+          status: 200,
+          data: { code: 0, data: { ok: true } },
+          headers: {},
+          config: {},
+          statusText: 'OK',
+        })
+      mod.apiClient.defaults.adapter = adapter
+
+      await expect(mod.getWithRetry('/groups/available', undefined, { retries: 1, retryDelayMs: 0 }))
+        .resolves.toMatchObject({ data: { ok: true } })
+      expect(adapter).toHaveBeenCalledTimes(2)
+    })
+
+    it('业务错误不会被重试', async () => {
+      const mod = await import('@/api/client')
+      const adapter = vi.fn().mockRejectedValueOnce({
+        response: { status: 400, data: { message: 'invalid group' } },
+        config: { url: '/groups/available' },
+      })
+      mod.apiClient.defaults.adapter = adapter
+
+      await expect(mod.getWithRetry('/groups/available', undefined, { retries: 2, retryDelayMs: 0 }))
+        .rejects.toMatchObject({ status: 400 })
+      expect(adapter).toHaveBeenCalledTimes(1)
+    })
+  })
+
   // --- 响应拦截器 ---
 
   describe('响应拦截器', () => {
