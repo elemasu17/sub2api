@@ -19,7 +19,7 @@ through `GOTOOLCHAIN=go1.27.4`. Use a matching Node.js installation on PATH.
 
 The archive contains `sub2api`, `resources/`, `LICENSE`, and `manifest.json`.
 The manifest records the explicit custom version, source commit, build time,
-target, toolchain, and file SHA256 values. The archive has a separate `.sha256`
+target, toolchain, migration fingerprint, and file SHA256 values. The archive has a separate `.sha256`
 file and `checksums.txt`. The frontend is embedded in the executable. The build
 does not publish, restart services, or modify databases.
 

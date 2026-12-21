@@ -1,0 +1,12 @@
+[Unit]
+Description=Periodic Sub2API local health guard observation
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+AccuracySec=10s
+Persistent=true
+Unit=sub2api-health-guard.service
+
+[Install]
+WantedBy=timers.target
