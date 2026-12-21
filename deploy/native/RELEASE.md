@@ -2,6 +2,31 @@
 
 本规范适用于 `elemasu17/sub2api` 的 `aibj` 分支和 `z.aibj.cc` 的原生 systemd 部署。`origin` 指向定制 fork，`upstream` 指向 `Wei-Shaw/sub2api`。构建、备份和部署使用本目录脚本。
 
+## 0. 服务器登记
+
+| 用途 | SSH 入口 | 发布根目录 | 服务与流量 | 约束 |
+| --- | --- | --- | --- | --- |
+| 生产 relay | `ubuntu@43.130.141.122:12322`，私钥位置由工作站 SSH 配置提供，当前约定为 `~/.ssh/dep-key` | `/opt/sub2api` | `sub2api.service`，回环 `127.0.0.1:8080`，公网 `z.aibj.cc` | 生产发布必须有当次授权。先做资源核验，再执行发布、健康验收和失败回退。 |
+| 旧环境测试机 | `root@47.252.20.150:12322`，当前约定为 `~/.ssh/dep-key` | `/opt/sub2api` | `sub2api.service`，仅用于授权测试，不承担当前公网流量 | 允许在隔离根目录和独立 systemd 测试单元演练。不得把测试机的旧 manifest 或服务状态当作生产证据。 |
+
+生产与测试机使用不同 SSH 用户。私钥不进入仓库、文档示例或部署参数，文档只登记工作站私有配置定位。服务器地址、端口、用户或用途变化时，必须同步更新本表和 chu-aibj 的[集成总账](../../../docs/deployment-inventory.md)。
+
+## 0.1 发布前测试门禁
+
+任何 Sub2API 程序、依赖、发布脚本或运行配置变更，在进入生产前必须先在旧环境测试机 `root@47.252.20.150:12322` 完成部署演练。测试包必须来自待生产的同一干净源码提交和同一构建流程，不能用只改 manifest 版本的重打包代替构建。
+
+测试验收至少包括以下内容：
+
+1. 服务能够启动，`sub2api --version` 与 manifest 的版本和 commit 完全一致。
+2. 回环健康、就绪、公开设置版本和本次改动涉及的功能通过。生产发布还要检查 `z.aibj.cc` 公网 HTTPS 健康入口。
+3. 故意注入启动或健康失败，确认 `current` 自动回到旧版本、旧服务恢复 active、健康检查通过，记录为 `rolled_back`。
+4. 记录测试源码提交、构建包 SHA256、测试机版本、验收结果和回退结果，并回填 chu-aibj 的[集成总账](../../../docs/deployment-inventory.md)。
+5. 测试完成后，按顺序停止 `sub2api.service`、PostgreSQL 和 Redis，回读三项均为 inactive，并在测试记录中注明。测试机不保留为长期运行环境。
+
+如果某项修改依赖测试机无法提供的外部条件，不能直接跳过测试。只有在发布负责人明确批准后，才可以在生产执行最小范围、可观测、可自动回退的验证，并把无法在测试机完成的原因、范围、健康门禁和回退证据写入发布记录。
+
+没有同一源码构建、测试验收和回退证据的版本不得发布生产。当前 `0.2.30-aibj.32` 必须先完成真实二进制构建，在测试机完成上述门禁后才允许进入生产发布流程。
+
 ## 1. 确定发布源码
 
 先核对 `git status --short --branch`、`origin/aibj` 和服务器的 `/opt/sub2api/current`、`/opt/sub2api/last-deployment.json`。从最新 `origin/aibj` 开始，确认候选提交包含当前线上提交。工作区有无关改动时，在独立工作树准备候选，保留原工作区的修改、暂存状态和未跟踪文件。
@@ -18,8 +43,8 @@
 1. 在发布候选提交上运行 `native-checks.yml` 覆盖的原生构建和定制功能检查，并按改动补充前后端回归。GitHub Actions 不可用时，使用相同工具链在本机或独立执行机完成对应检查，记录实际结果。
 2. 对比线上提交与候选提交的 `backend/migrations/`，检查新增、重名或内容变更的迁移。涉及迁移时，按运维文档在隔离恢复库验证启动、迁移和受影响功能，记录旧程序与迁移后数据库的兼容性。隔离实例须阻断外连并关闭账号自动刷新。 [恢复演练](OPERATIONS.md#恢复演练)
 3. 确认 `aibj` 上的最终提交通过检查并已同步到 fork。从该提交的干净工作树构建。版本为 `X.Y.Z-aibj.N`，其中 `X.Y.Z` 取候选已合入的官方发布标签，本地定制沿用当前上游版本。`N` 延续已发定制版的序号，跨上游版本继续递增。分配前核对线上记录、服务器发布目录和已发标签，避免重用。
-4. 使用 [build.sh](build.sh) 显式传入 `VERSION`，核对 `TARGET_ARCH` 与服务器架构一致。通过 GitHub Actions 生成正式构建包时，`native-release.yml` 使用 `native-vX.Y.Z-aibj.N` 标签，其产物发布与服务器部署是两个步骤。 [构建与 CI](BUILD.md)
-5. 校验产物 SHA256，确认 `manifest.json` 中 `version`、`commit`、`os`、`arch` 与计划一致，且 `build_type` 为 `source`、`dirty_source` 为 `false`。记录版本、提交、测试结论和归档 SHA256。
+4. 使用 [build.sh](build.sh) 显式传入 `VERSION`，核对 `TARGET_ARCH` 与服务器架构一致。构建清单还记录 `migration_fingerprint`，它由嵌入的迁移文件名和内容计算。通过 GitHub Actions 生成正式构建包时，`native-release.yml` 使用 `native-vX.Y.Z-aibj.N` 标签，其产物发布与服务器部署是两个步骤。 [构建与 CI](BUILD.md)
+5. 校验产物 SHA256，确认 `manifest.json` 中 `version`、`commit`、`os`、`arch` 与计划一致，且 `build_type` 为 `source`、`dirty_source` 为 `false`，`migration_fingerprint` 为有效 SHA256。记录版本、提交、测试结论和归档 SHA256。
 
 ## 3. 部署与验收
 
@@ -27,12 +52,20 @@
 
    ```sh
    sudo python3 /opt/sub2api/ops/deploy.py "$archive" \
-     --sha256 "$expected_sha256" --database sub2api
+     --sha256 "$expected_sha256" --database sub2api \
+     --public-health-url https://z.aibj.cc/api/v1/settings/public
    ```
 
-   `archive` 为服务器上归档的绝对路径，`expected_sha256` 为可信构建端记录的摘要。脚本校验包后停止应用，生成维护窗口加密备份，切换 `current`，启动服务并检查版本。 [部署脚本](deploy.py)
-2. 核对 `/opt/sub2api/last-deployment.json` 的 `phase` 为 `completed`，版本、提交和目标目录与计划一致，且 `backup` 指向有效的加密备份。涉及迁移时，确认预期迁移在 `schema_migrations` 中。检查 `systemctl is-active sub2api.service`、公开接口 `/api/v1/settings/public` 的版本、启动日志及本次改动涉及的功能。
-3. 发布或验收失败时先保留所有发布目录，检查发布记录和服务日志。只有确认旧程序兼容当前数据库时才切回旧程序。需要回退数据时，使用同次发布的成套备份按恢复流程处理。迁移指纹相同也不能单独作为回滚依据。 [运维与恢复](OPERATIONS.md)
+   `archive` 为服务器上归档的绝对路径，`expected_sha256` 为可信构建端记录的摘要。脚本校验包、候选二进制版本和当前旧版本身份后，在旧版本仍服务时生成加密备份。只有恢复条件满足后才停止应用，切换 `current`，启动服务并检查回环和公网 HTTPS 版本接口。公网探测使用固定的 `User-Agent: sub2api-deploy-health/1`，避免边缘防护把健康探测误判为无效客户端。已经正确解包的同摘要 staged release 会复用。测试机可以省略公网参数，只检查隔离回环地址。 [部署脚本](deploy.py)
+2. 核对 `/opt/sub2api/last-deployment.json` 的 `phase` 为 `completed`，版本、提交和目标目录与计划一致，且 `backup` 指向有效的加密备份。记录还应包含 `attempt`、`failed_phase`、`auto_rollback`、`rollback_reason`、健康版本和备份信息。涉及迁移时，确认预期迁移在 `schema_migrations` 中。检查 `systemctl is-active sub2api.service`、公开接口 `/api/v1/settings/public` 的版本、启动日志及本次改动涉及的功能。
+3. 新程序启动或健康检查失败时，脚本先停止失败版本，再核对发布记录所有权和 `current` 仍指向本次 `target_release`，原子切回经过验证的旧版本，启动旧服务并再次健康检查。能够停服的发布在停服前必须确认旧版本存在、候选二进制和 manifest 身份一致、前后版本具有相同且有效的 `migration_fingerprint`，并且部署前数据库迁移签名可读取。迁移指纹变化或缺失的发布在停服前拒绝执行，避免进入无法安全回滚的维护窗口。回滚时数据库迁移签名变化或暂时不可读会写入记录，但不会阻止相同迁移指纹的旧版本恢复。只有旧版本无法验证、旧版本启动失败或健康检查失败时才进入人工恢复状态，脚本不会为了记录失败而再次主动停止服务。
+4. 可以显式回滚到最近一次记录的 `previous_release`。
+
+   ```sh
+   sudo python3 /opt/sub2api/ops/deploy.py rollback --database sub2api
+   ```
+
+   回滚前脚本校验 `current`、`target_release`、`previous_release`、迁移签名、迁移指纹和服务状态。命令不接受任意目标路径。原子切换后会启动旧版本并进行健康验收，失败时记录当前服务状态和错误原因，不再为了记录回滚失败而主动停服。 [运维与恢复](OPERATIONS.md)
 
 ## 4. 清理服务器历史版本
 

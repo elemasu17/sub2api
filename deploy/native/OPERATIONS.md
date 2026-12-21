@@ -4,6 +4,10 @@
 
 `aibj` 的生产发布、验收与历史版本清理统一按 [aibj 原生发布规范](RELEASE.md) 执行。
 
+服务器入口登记和生产、测试边界见 [RELEASE.md 的服务器登记](RELEASE.md#0-服务器登记)。测试机只能用于隔离演练，测试结果必须回填集成总账，不能替代生产回读。
+
+每次 Sub2API 程序变更都必须先按 [发布前测试门禁](RELEASE.md#01-发布前测试门禁) 在测试机部署和验收。测试结束后停止 `sub2api.service`、PostgreSQL 和 Redis，并回读服务状态。测试机资源有限，不能把测试完成后的服务留在运行状态。
+
 ## 目录与权限
 
 - `/opt/sub2api/releases/<version>`：部署用户/root 持有，服务用户只读；程序与 resources 必须成套。
@@ -72,15 +76,24 @@ sudo python3 restore.py /protected/recovery.tar.gz \
 
 将支持 Codex 分组选择的版本退回仅支持组 9 的 `0.2.27-aibj.20` 时，先设置 `CODEX_DEVICE_ENABLED=false` 并重启生效。保持设备配对关闭，直到数据库中所有 `acknowledged=false AND expires_at>now()` 的会话均已过期（设备会话原始有效期为 15 分钟），再在旧版开启。这样原先选择组 11 或 12 的未完成会话不会被旧程序按组 9 处理。尚未 ACK 的临时 Key 随会话到期，下一次 start 按批清理。已 ACK 的 Key 保留原有分组。保留新增的会话列及生产备份。
 
-`deploy.py` 要求干净源码构建的包与独立提供的 SHA256，验证架构、版本和逐文件清单。它将文件安装到新版本目录，停止应用、生成维护窗口备份、切换 current、启动并检查公开版本接口。
+`deploy.py` 要求干净源码构建的包与独立提供的 SHA256，验证架构、版本、候选二进制身份和逐文件清单。它会将归档解包到按 SHA256 命名的持久 staged release。再次使用同一摘要时先验证并复用该目录，避免重复解包。备份在旧版本仍服务时完成，恢复条件满足后才停止应用、切换 `current`、启动并检查公开版本接口。
 
 ```sh
 sudo python3 deploy.py /protected/sub2api_VERSION_linux_amd64.tar.gz \
-  --sha256 VERIFIED_SHA256 --database sub2api
+  --sha256 VERIFIED_SHA256 --database sub2api \
+  --public-health-url https://z.aibj.cc/api/v1/settings/public
 ```
 
-备份成功后、切换程序前，脚本将版本、源码 commit、旧/新程序目录、备份位置和迁移指纹原子写入并持久化到 `/opt/sub2api/last-deployment.json`；该记录会继续更新发布阶段。
+备份成功后、切换程序前，脚本将版本、源码 commit、旧/新程序目录、备份位置、备份 SHA256、版本迁移指纹和数据库迁移指纹原子写入并持久化到 `/opt/sub2api/last-deployment.json`。记录包含递增的 `attempt`、`failed_phase`、`auto_rollback`、`rollback_reason`、健康版本和备份信息，并在每个关键阶段继续原子更新。记录只保存备份路径、校验和等定位信息，不保存密钥或命令输出。部署脚本会实际读取备份旁车 `.sha256`，再分块重算备份文件，摘要不一致即视为备份失败。
 
-新程序激活后的任何失败都会保持应用停止，不会自动恢复旧程序。上游包含非事务索引迁移，失败时可能已经改变数据库但尚未写入迁移清单，因此清单未变不能证明可安全回滚。应先查看阶段记录与日志，再决定兼容性回退或按记录的成套备份恢复；软链接回退不等于数据库回退。若备份失败、尚未激活新程序，脚本会恢复原来运行的服务。
+备份失败时，脚本保留 staged release，旧服务仍保持运行，失败结果写入记录。候选二进制版本和旧版本身份会在停服前校验。迁移指纹变化或缺失、没有可验证旧版本或部署前迁移签名不可读时，脚本在停服前拒绝发布。暂存目录移动、`current` 原子切换或记录落盘失败时会先尝试恢复原服务。新程序启动或健康检查失败时，脚本停止失败版本，核对记录和 `current` 的所有权，自动切回旧程序，启动旧程序并重新健康检查。相同迁移指纹表示两个程序使用同一组迁移文件，数据库签名变化或暂时不可读会作为恢复证据写入记录，但不会阻止旧版本恢复。旧程序无法验证、启动失败或健康检查失败时进入人工恢复状态，脚本不会为了记录失败而再次主动停止服务。
+
+显式回滚只使用 `last-deployment.json` 的 `previous_release`。
+
+```sh
+sudo python3 deploy.py rollback --database sub2api
+```
+
+脚本在执行前核对 `current` 是否指向记录的 `target_release`，核对目标和旧版本均为 releases 的直属真实目录，复核迁移签名与当前数据库一致，并要求服务处于 active。通过后停止服务，原子切换到 `previous_release`，启动并健康验收。任一步失败都会把 `phase`、`failed_phase`、`service_stop_state`、当前链接和 `rollback_reason` 原子写入记录，不会为了记录失败而再次主动停服。命令没有任意路径或 shell 参数。所有 deploy 和 rollback 命令共用 `/run/lock/sub2api-deploy.lock`，拿不到锁立即退出。
 
 此脚本针对已完成原生安装的后续发布；首次容器迁移应先完成隔离恢复演练，停旧应用后再做最终dump和Redis快照，保留旧目录与容器直到验收完成。切换后只禁用旧sub2api相关容器的重启策略，不停止同机其他业务。
