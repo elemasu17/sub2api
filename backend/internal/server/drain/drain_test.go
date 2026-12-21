@@ -21,7 +21,7 @@ func TestHealthReportsDrainingAndBootID(t *testing.T) {
 	t.Cleanup(drain.ResetForTest)
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	routes.RegisterCommonRoutes(r)
+	routes.RegisterCommonRoutes(r, nil, nil)
 
 	get := func() *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
