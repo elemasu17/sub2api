@@ -83,7 +83,9 @@ def verify_release(archive, expected_sha256, destination):
             if path.is_absolute() or '..' in path.parts or member.name in names or not (member.isfile() or member.isdir()):
                 raise ValueError('unsafe release member')
             names.add(member.name)
-        tar.extractall(destination, filter='data')
+        # Members were validated as regular files/directories above. Keep this
+        # compatible with the system Python versions used on production hosts.
+        tar.extractall(destination)
     return _validate_manifest(destination)
 
 
@@ -419,6 +421,25 @@ def _service_active(service):
     return subprocess.run(['systemctl', 'is-active', '--quiet', service]).returncode == 0
 
 
+# Reviewed additive change: only 253_group_image_price_8k.sql (nullable, no default).
+# The second origin must see the already migrated signature on its local replica.
+# Keep this exception directional and pinned to the exact source and DB states.
+IMAGE_8K_PREVIOUS = 'c44740a83252a93e4e5f378a3c4dbf9c5ec10589f28e11bab152bcb33824c84c'
+IMAGE_8K_TARGET = '13fdfb920d6e56df933dfcecb4a3687ef69a0ba00baf1ac7f6e54859d6074ad1'
+IMAGE_8K_BEFORE = '7aa99920a24b4d776a8e4c8f3371ef35ebf3a56911d426fee61443d73459fe7e'
+IMAGE_8K_AFTER = 'fadb3a7979c578abfc0f3e43823d6250155a7ffa660dc3ad984b8daaaf04ed56'
+
+
+def _image_8k_transition(previous, target, before):
+    return (previous == IMAGE_8K_PREVIOUS and target == IMAGE_8K_TARGET
+            and before in (IMAGE_8K_BEFORE, IMAGE_8K_AFTER))
+
+
+def _image_8k_rollback(previous, target, before, observed):
+    return (_image_8k_transition(previous, target, before)
+            and observed in (before, IMAGE_8K_AFTER))
+
+
 def _validate_recovery_preconditions(previous, previous_manifest, manifest, active, before):
     """Refuse to stop an active service unless this release can roll back."""
     if not active:
@@ -429,6 +450,8 @@ def _validate_recovery_preconditions(previous, previous_manifest, manifest, acti
     previous_fingerprint = _migration_fingerprint(previous_manifest)
     if not target_fingerprint or not previous_fingerprint:
         raise RuntimeError('release migration fingerprint is missing or invalid; refusing to stop')
+    if _image_8k_transition(previous_fingerprint, target_fingerprint, before):
+        return IMAGE_8K_AFTER
     if target_fingerprint != previous_fingerprint:
         raise RuntimeError('release migration fingerprint changed; refusing to stop without a migration-aware rollout')
     if not before:
@@ -455,7 +478,8 @@ def _automatic_rollback(root, record, previous, target, releases, args, migratio
     before = record.get('migration_signature_before')
     target_fingerprint = record.get('migration_fingerprint')
     previous_fingerprint = record.get('previous_migration_fingerprint')
-    if not target_fingerprint or not previous_fingerprint or target_fingerprint != previous_fingerprint:
+    compatible = _image_8k_rollback(previous_fingerprint, target_fingerprint, before, migration_after)
+    if not compatible and (not target_fingerprint or not previous_fingerprint or target_fingerprint != previous_fingerprint):
         record['rollback_reason'] = 'release migration fingerprint changed or is unavailable; automatic code rollback is forbidden'
         if _record_is_current(root, record):
             _persist_failure(root, record)
@@ -477,7 +501,9 @@ def _automatic_rollback(root, record, previous, target, releases, args, migratio
             return False
         activate(previous, Path(args.root) / 'current')
         record['auto_rollback'] = True
-        if migration_after is None:
+        if compatible:
+            record['rollback_reason'] = 'verified additive image_price_8k migration is compatible with previous release'
+        elif migration_after is None:
             record['rollback_reason'] = 'migration signature after failure was unavailable; release migration fingerprint was unchanged'
         elif migration_after != before:
             record['rollback_reason'] = 'database migration signature changed; release migration fingerprint was unchanged'
@@ -540,7 +566,15 @@ def deploy(args):
         if active and previous is not None and previous_manifest is not None:
             verify_runtime_identity(previous, previous_manifest)
         before = migration_signature(args.database)
-        _validate_recovery_preconditions(previous, previous_manifest, manifest, active, before)
+        expected_after = _validate_recovery_preconditions(previous, previous_manifest, manifest, active, before)
+        if expected_after:
+            # Require the operator's rehearsal approval for this exact archive, origin and DB state.
+            approval = root / 'ops' / 'image-8k-approval.json'
+            if (approval.is_symlink() or not approval.is_file() or approval.stat().st_uid != 0
+                    or approval.stat().st_mode & 0o077
+                    or json.loads(approval.read_text()) != {'sha256': args.sha256, 'before': before,
+                                                           'previous_commit': previous_manifest['commit']}):
+                raise RuntimeError('missing matching image_price_8k rehearsal approval; refusing to stop')
         try:
             # Take the backup while the known-good release is still serving.
             # The short stop/start window is reserved for the release switch.
@@ -560,6 +594,8 @@ def deploy(args):
             _persist_failure(root, record)
             raise RuntimeError(reason) from None
 
+        if expected_after and migration_signature(args.database) != before:
+            raise RuntimeError('migration signature changed during backup; refusing to stop')
         try:
             run(['systemctl', 'stop', args.service])
         except BaseException as error:
@@ -626,6 +662,8 @@ def deploy(args):
             if not release_health(args, manifest['version']):
                 raise RuntimeError('release health check failed')
             record['migration_signature_after'] = migration_signature(args.database)
+            if expected_after and record['migration_signature_after'] != expected_after:
+                raise RuntimeError('unexpected signature after image_price_8k migration')
             record['phase'] = 'completed'
             record_deployment(root, record)
         except BaseException as error:
@@ -678,9 +716,15 @@ def rollback(args):
         raise RuntimeError('deployment record target or previous release is invalid')
     before = record.get('migration_signature_before')
     after = record.get('migration_signature_after')
-    if not before or not after or before != after:
+    compatible = (_image_8k_rollback(_migration_fingerprint(previous_manifest),
+                                     _migration_fingerprint(target_manifest), before, after)
+                  and after == IMAGE_8K_AFTER
+                  and record.get('migration_fingerprint') == IMAGE_8K_TARGET
+                  and record.get('previous_migration_fingerprint') == IMAGE_8K_PREVIOUS)
+    if not compatible and (not before or not after or before != after):
         raise RuntimeError('migration signature does not permit code rollback')
-    if not record.get('migration_fingerprint') or record.get('migration_fingerprint') != record.get('previous_migration_fingerprint'):
+    if not compatible and (not record.get('migration_fingerprint')
+                           or record.get('migration_fingerprint') != record.get('previous_migration_fingerprint')):
         raise RuntimeError('release migration fingerprint does not permit code rollback')
     current_signature = migration_signature(args.database)
     if current_signature != after:

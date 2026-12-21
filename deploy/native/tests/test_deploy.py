@@ -295,6 +295,20 @@ class DeploymentTests(unittest.TestCase):
         self.assertTrue(record['auto_rollback'])
         self.assertIn('signature changed', record['rollback_reason'])
 
+    def test_known_additive_image_8k_transition_is_directional(self):
+        previous = {'migration_fingerprint': deploy.IMAGE_8K_PREVIOUS}
+        target = {'migration_fingerprint': deploy.IMAGE_8K_TARGET}
+        self.assertEqual(
+            deploy._validate_recovery_preconditions(
+                self.old, previous, target, True, deploy.IMAGE_8K_BEFORE
+            ),
+            deploy.IMAGE_8K_AFTER,
+        )
+        with self.assertRaisesRegex(RuntimeError, 'migration fingerprint changed'):
+            deploy._validate_recovery_preconditions(
+                self.old, {'migration_fingerprint': '1' * 64}, target, True, deploy.IMAGE_8K_BEFORE
+            )
+
     def test_migration_fingerprint_change_is_rejected_before_stop(self):
         stage = self.releases / '.staged-input'
         self._write_release(stage, '1.0.2')
