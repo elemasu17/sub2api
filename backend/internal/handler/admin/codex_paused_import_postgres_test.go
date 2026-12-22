@@ -55,7 +55,7 @@ type pausedImportModelFixture struct {
 
 func (f *pausedImportModelFixture) DoWithTLS(*http.Request, string, int64, int, *tlsfingerprint.Profile) (*http.Response, error) {
 	f.calls++
-	body := "data: {\"type\":\"response.completed\"}\n\n"
+	body := "data: {\"type\":\"response.completed\",\"response\":{\"output_text\":\"fixture ok\"}}\n\n"
 	if f.status != 200 {
 		body = `{"error":"PRIVATE_FIXTURE_UPSTREAM_ERROR"}`
 	}
