@@ -138,7 +138,9 @@ func TestScopedOpenAIStreamResponseModel(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			response := map[string]any{"type": tc.event}
 			if tc.model != nil {
-				response["response"] = map[string]any{"model": tc.model}
+				response["response"] = map[string]any{"model": tc.model, "output_text": "ok"}
+			} else {
+				response["response"] = map[string]any{"output_text": "ok"}
 			}
 			payload, err := json.Marshal(response)
 			require.NoError(t, err)
@@ -163,7 +165,7 @@ func TestScopedOpenAIResponseModelReplyKeys(t *testing.T) {
 	ctx, recorder := newTestContext()
 	ctx.Request = ctx.Request.WithContext(adminaccess.WithPrincipal(ctx.Request.Context(), scopedTestPrincipal()))
 	svc := &AccountTestService{}
-	require.NoError(t, svc.processOpenAIStream(ctx, strings.NewReader(`data: {"type":"response.completed","response":{"model":"gpt-6-luna"}}`+"\n\n")))
+	require.NoError(t, svc.processOpenAIStream(ctx, strings.NewReader(`data: {"type":"response.completed","response":{"model":"gpt-6-luna","output_text":"ok"}}`+"\n\n")))
 	var got map[string]any
 	require.NoError(t, json.Unmarshal([]byte(strings.TrimSpace(strings.TrimPrefix(recorder.Body.String(), "data: "))), &got))
 	require.Equal(t, map[string]struct{}{"type": {}, "success": {}, "response_model": {}}, keySet(got))
@@ -197,7 +199,7 @@ func TestScopedOpenAIStreamFailureOmitsResponseModel(t *testing.T) {
 func TestOpenAIStreamResponseModelIsIncludedForUnrestrictedSSE(t *testing.T) {
 	ctx, recorder := newTestContext()
 	svc := &AccountTestService{}
-	require.NoError(t, svc.processOpenAIStream(ctx, strings.NewReader(`data: {"type":"response.completed","response":{"model":"GPT-6-LUNA"}}`+"\n\n")))
+	require.NoError(t, svc.processOpenAIStream(ctx, strings.NewReader(`data: {"type":"response.completed","response":{"model":"GPT-6-LUNA","output_text":"ok"}}`+"\n\n")))
 	require.Contains(t, recorder.Body.String(), `"response_model":"gpt-6-luna"`)
 }
 
