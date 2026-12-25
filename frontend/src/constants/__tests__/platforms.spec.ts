@@ -28,7 +28,8 @@ const concretePlatforms = [
   'typesafe',
   'command_code',
   'cline',
-  'ollama_cloud'
+  'ollama_cloud',
+  'kiro'
 ]
 
 describe('platform option catalogs', () => {
@@ -65,8 +66,10 @@ describe('platform catalog with a newly registered platform', () => {
     ])
     expect(CONCRETE_PLATFORM_OPTIONS.map((option) => option.label)).toEqual([
       'Anthropic', 'OpenAI', 'Gemini', 'Antigravity', 'Grok',
-      'Kimi', 'Zhipu GLM', 'DeepSeek', 'MiniMax', 'OpenCode', 'TypeSafe / Jev', 'Command Code', 'Cline', 'Ollama Cloud'
+      'Kimi', 'Zhipu GLM', 'DeepSeek', 'MiniMax', 'OpenCode', 'TypeSafe / Jev', 'Command Code', 'Cline', 'Ollama Cloud', 'Kiro'
     ])
+    // fork：kiro 登记在平台清单中，但不参与组合分组（composite_precedence 不含 kiro）。
+    expect(platformLabel('kiro')).toBe('Kiro')
     expect(platformLabel('zhipu')).toBe('Zhipu GLM')
     expect(platformLabel('composite')).toBe('Composite')
     expect(platformLabel('')).toBe('API')

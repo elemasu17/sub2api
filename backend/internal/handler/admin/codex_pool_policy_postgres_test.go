@@ -172,7 +172,7 @@ func TestCodexPoolPolicyPostgres(t *testing.T) {
 	require.Equal(t, event, v.LastDowngrade.EventID)
 	// The GW reads incidents and policy separately. Prove the two APIs use
 	// the same event, current generation, and deliberately shared witness.
-	usage := service.NewAccountUsageService(accounts, repository.NewUsageLogRepository(client, db), nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	usage := service.NewAccountUsageService(accounts, repository.NewUsageLogRepository(client, db), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	events := func() service.AccountPoolEvents {
 		batch, err := usage.GetBatchPoolEvents(adminaccess.WithPrincipal(ctx, p), []int64{a.ID})
 		require.NoError(t, err)

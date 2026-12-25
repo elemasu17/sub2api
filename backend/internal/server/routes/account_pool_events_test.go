@@ -56,7 +56,7 @@ func TestPoolEventsRestrictedRoute(t *testing.T) {
 	accounts := &scopedRouteStatisticsRepo{admin: new(scopedRouteStatisticsAccounts)}
 	settings := service.NewSettingService(nil, nil)
 	settings.SetScopedAdminKeyRepository(&scopedRouteKeys{})
-	usage := service.NewAccountUsageService(accounts, logs, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	usage := service.NewAccountUsageService(accounts, logs, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	h := adminhandler.NewAccountHandler(nil, nil, nil, nil, nil, nil, nil, usage, nil, nil, nil, nil, nil, nil)
 	router := gin.New()
 	auth := middleware.NewAdminAuthMiddleware(nil, service.NewUserService(&scopedRouteUsers{}, nil, nil, nil), settings, nil)

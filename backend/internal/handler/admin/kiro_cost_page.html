@@ -1,0 +1,329 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kiro 成本测算</title>
+<style>
+:root{--bg:#f8fafc;--card:#fff;--fg:#0f172a;--muted:#64748b;--line:#e2e8f0;--accent:#0d9488;--warn:#b45309;--bad:#b91c1c;--input:#fff}
+:root[data-theme=dark]{--bg:#0b1220;--card:#111a2e;--fg:#e2e8f0;--muted:#94a3b8;--line:#1e293b;--accent:#2dd4bf;--warn:#fbbf24;--bad:#f87171;--input:#0b1220}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+main{max-width:1200px;margin:0 auto;padding:16px}
+h1{font-size:18px;margin:0 0 4px}
+h2{font-size:15px;margin:0 0 10px}
+p.sub{color:var(--muted);margin:0 0 16px}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin-bottom:14px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+label{display:block;color:var(--muted);font-size:12px;margin-bottom:4px}
+input,select{width:100%;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--input);color:var(--fg);font:inherit}
+input[type=checkbox]{width:auto}
+.tbl{overflow-x:auto}
+table{border-collapse:collapse;width:100%;min-width:760px}
+th,td{padding:7px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+th{color:var(--muted);font-weight:500;font-size:12px}
+th:first-child,td:first-child,th:nth-child(2),td:nth-child(2){text-align:left}
+td input{width:110px;text-align:right}
+.num{font-variant-numeric:tabular-nums}
+.big{font-size:26px;font-weight:600;color:var(--accent)}
+.kpi{border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+.kpi .v{font-size:18px;font-weight:600}
+.muted{color:var(--muted)}
+.warn{color:var(--warn)}
+.bad{color:var(--bad)}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+button{padding:7px 14px;border:0;border-radius:6px;background:var(--accent);color:#fff;font:inherit;cursor:pointer}
+button.ghost{background:transparent;color:var(--fg);border:1px solid var(--line)}
+button:disabled{opacity:.5;cursor:default}
+details summary{cursor:pointer;color:var(--muted)}
+ul.def{margin:8px 0 0;padding-left:18px}
+ul.def li{margin:3px 0}
+#msg{min-height:20px}
+</style>
+</head>
+<body>
+<main>
+  <h1>Kiro 成本测算</h1>
+  <p class="sub">辅助测算分组倍率。结果只供参考，不会写入任何设置，倍率请到"分组管理"手动填写。</p>
+  <div id="msg" class="muted"></div>
+
+  <section>
+    <h2>测算参数</h2>
+    <div class="grid">
+      <div><label for="margin">目标毛利率（%）</label><input id="margin" type="number" min="0" max="95" step="1"></div>
+      <div><label for="unit">用户买 1 美元额度实际支付</label><input id="unit" type="number" min="0" step="0.0001" placeholder="留空按充值倍率推算"><div class="muted" id="unitHint" style="font-size:12px"></div></div>
+      <div><label for="days">统计最近（天，0 为全部）</label><input id="days" type="number" min="0" max="3650" step="1"></div>
+      <div><label for="weight">多账号加权方式</label>
+        <select id="weight"><option value="usage">按统计期内积分消耗</option><option value="capacity">按账号总可用积分</option></select></div>
+      <div><label for="group">对照分组（当前倍率）</label><select id="group"></select></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>账号</h2>
+    <div class="tbl"><table>
+      <thead><tr><th>纳入</th><th>账号</th><th>采购成本</th><th>总可用积分</th><th>每积分成本</th><th>统计期消耗积分</th><th>标准价 $</th><th>每积分价值 $</th><th>建议倍率</th></tr></thead>
+      <tbody id="accounts"><tr><td colspan="9" class="muted">加载中…</td></tr></tbody>
+    </table></div>
+    <div class="muted" style="font-size:12px;margin-top:6px">总可用积分留空时使用上游返回的最大可用积分（含赠送）。采购成本与"实际支付"使用同一币种。</div>
+  </section>
+
+  <section>
+    <h2>测算结果（已勾选账号）</h2>
+    <div class="grid">
+      <div class="kpi"><div class="muted">建议倍率</div><div class="big num" id="rMult">—</div></div>
+      <div class="kpi"><div class="muted">每积分成本（加权）</div><div class="v num" id="rCpc">—</div></div>
+      <div class="kpi"><div class="muted">每积分对应 API 价值</div><div class="v num" id="rVpc">—</div></div>
+      <div class="kpi"><div class="muted">每 1 美元 API 额度成本</div><div class="v num" id="rCpu">—</div></div>
+      <div class="kpi"><div class="muted">保本倍率（毛利 0%）</div><div class="v num" id="rBe">—</div></div>
+      <div class="kpi"><div class="muted">对照分组当前倍率的毛利率</div><div class="v num" id="rCur">—</div></div>
+    </div>
+    <div id="rWarn" class="warn" style="margin-top:8px"></div>
+  </section>
+
+  <section>
+    <h2>按模型（已勾选账号，统计期内）</h2>
+    <div class="tbl"><table>
+      <thead><tr><th>模型</th><th>请求</th><th>消耗积分</th><th>标准价 $</th><th>每积分价值 $</th><th>积分占比</th><th>该模型建议倍率</th></tr></thead>
+      <tbody id="models"></tbody>
+    </table></div>
+    <div class="muted" style="font-size:12px;margin-top:6px">各模型每积分价值差别很大，整体结果按实际模型使用比例加权。某模型建议倍率高于整体值，说明按整体倍率卖这个模型会低于目标毛利。</div>
+  </section>
+
+  <section>
+    <details>
+      <summary>计算口径</summary>
+      <ul class="def">
+        <li><b>每积分成本</b> = 采购成本 ÷ 总可用积分。多账号时按所选方式加权：按消耗加权即"统计期内消耗的积分实际花了多少钱"；按总积分加权即全部账号的总成本 ÷ 总积分。</li>
+        <li><b>每积分对应 API 价值</b> = 统计期内 Σ 标准价 ÷ Σ 上游积分。标准价是同一批请求按模型官方单价、倍率 1 算出的美元费用（使用记录里的"标准费用"），上游积分来自每次请求的 Kiro 计量。</li>
+        <li><b>每 1 美元 API 额度成本</b> = 每积分成本 ÷ 每积分价值。</li>
+        <li><b>实际支付</b>：用户拿到 1 美元余额实际付的钱。默认按充值倍率推算（支付 1 元得到 N 美元余额时为 1/N），有折扣或手续费时请手填。</li>
+        <li><b>毛利率</b> = (收入 − 成本) ÷ 收入。按毛利率定价：售价 = 成本 ÷ (1 − 毛利率)。例：成本 70、毛利率 30%，售价 100。</li>
+        <li><b>建议倍率</b> = 每 1 美元 API 额度成本 ÷ (实际支付 × (1 − 毛利率))。用户按"标准价 × 倍率"扣余额。</li>
+        <li><b>保本倍率</b>为毛利率 0% 时的倍率。<b>当前倍率毛利率</b> = 1 − 每美元额度成本 ÷ (当前倍率 × 实际支付)。</li>
+        <li>不考虑赠送积分到期：积分用不完属于消耗太慢，不计入成本。</li>
+      </ul>
+    </details>
+  </section>
+
+  <div class="row" style="margin-bottom:24px">
+    <button id="save">保存输入</button>
+    <button id="reload" class="ghost">重新加载数据</button>
+    <span id="saveMsg" class="muted"></span>
+  </div>
+</main>
+<script>
+(function(){
+  'use strict';
+  var qs = new URLSearchParams(location.search);
+  var theme = qs.get('theme');
+  if (theme === 'dark' || (!theme && window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches)) {
+    document.documentElement.setAttribute('data-theme','dark');
+  }
+  // 不使用 URL 里的 token 参数：同源页面直接读取后台登录态，避免令牌出现在地址里被复制或记录。
+  if (qs.has('token') && history.replaceState) {
+    qs.delete('token'); history.replaceState(null, '', location.pathname + (qs.toString() ? '?' + qs : ''));
+  }
+
+  var $ = function(id){ return document.getElementById(id); };
+  var state = { cfg:null, recharge:1, accounts:[], usage:{}, stats:[], groups:[] };
+
+  function token(){ try { return localStorage.getItem('auth_token') || ''; } catch (e) { return ''; } }
+  function api(method, path, body){
+    var t = token();
+    if (!t) return Promise.reject(new Error('未检测到后台登录状态，请先登录管理后台'));
+    return fetch('/api/v1/admin' + path, {
+      method: method,
+      headers: { 'Authorization': 'Bearer ' + t, 'Content-Type': 'application/json' },
+      body: body ? JSON.stringify(body) : undefined,
+      credentials: 'same-origin'
+    }).then(function(r){
+      return r.json().catch(function(){ return {}; }).then(function(j){
+        if (r.status === 401) throw new Error('登录已过期，请刷新后台页面重新登录');
+        if (!r.ok || j.code !== 0) throw new Error((j && j.message) || ('请求失败 ' + r.status));
+        return j.data;
+      });
+    });
+  }
+
+  function fmt(v, d){ return (v === null || v === undefined || !isFinite(v)) ? '—' : Number(v).toLocaleString('zh-CN',{minimumFractionDigits:d,maximumFractionDigits:d}); }
+  function num(el){ var v = parseFloat(el.value); return isFinite(v) ? v : null; }
+  function el(tag, text, cls){ var e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; }
+  function acfg(id){ var k = String(id); if (!state.cfg.accounts[k]) state.cfg.accounts[k] = { purchase_cost: 0 }; return state.cfg.accounts[k]; }
+
+  function unitPrice(){
+    var v = num($('unit'));
+    if (v && v > 0) return v;
+    return 1 / (state.recharge > 0 ? state.recharge : 1);
+  }
+  function margin(){ var v = num($('margin')); return v === null ? 0 : Math.min(Math.max(v, 0), 95) / 100; }
+  function multFor(costPerUsd){ var m = margin(); return costPerUsd / (unitPrice() * (1 - m)); }
+
+  function accountTotalCredits(a){
+    var c = state.cfg.accounts[String(a.id)];
+    if (c && c.total_credits !== undefined && c.total_credits !== null) return c.total_credits;
+    var u = state.usage[String(a.id)];
+    var k = u && u.kiro_credits;
+    return k && k.limit_requests > 0 ? k.limit_requests : null;
+  }
+
+  function perAccount(){
+    var by = {};
+    state.stats.forEach(function(r){
+      var s = by[r.account_id] || (by[r.account_id] = { credit:0, matched:0, std:0 });
+      s.credit += r.credit; s.matched += r.matched_credit; s.std += r.standard_cost;
+    });
+    return state.accounts.map(function(a){
+      var s = by[a.id] || { credit:0, matched:0, std:0 };
+      var c = state.cfg.accounts[String(a.id)] || {};
+      var total = accountTotalCredits(a);
+      var cpc = (total && total > 0 && c.purchase_cost > 0) ? c.purchase_cost / total : null;
+      var vpc = s.matched > 0 ? s.std / s.matched : null;
+      return { a:a, total:total, cost:c.purchase_cost || 0, cpc:cpc, credit:s.credit, matched:s.matched, std:s.std, vpc:vpc,
+               mult:(cpc !== null && vpc) ? multFor(cpc / vpc) : null, included: c.excluded !== true };
+    });
+  }
+
+  function renderAccounts(rows){
+    var tb = $('accounts'); tb.textContent = '';
+    if (!rows.length) { var tr = el('tr'); var td = el('td','没有 Kiro 账号','muted'); td.colSpan = 9; tr.appendChild(td); tb.appendChild(tr); return; }
+    rows.forEach(function(r){
+      var tr = el('tr');
+      var cb = el('input'); cb.type = 'checkbox'; cb.checked = r.included;
+      cb.onchange = function(){ acfg(r.a.id).excluded = !cb.checked; recompute(); };
+      var td0 = el('td'); td0.appendChild(cb); tr.appendChild(td0);
+      var name = el('td'); name.appendChild(el('div', r.a.name || ('#' + r.a.id)));
+      name.appendChild(el('div', '#' + r.a.id + ' · ' + (r.a.status || ''), 'muted'));
+      tr.appendChild(name);
+      var cost = el('input'); cost.type = 'number'; cost.min = '0'; cost.step = '0.01'; cost.value = r.cost || '';
+      cost.oninput = function(){ acfg(r.a.id).purchase_cost = num(cost) || 0; recompute(); };
+      var td1 = el('td'); td1.appendChild(cost); tr.appendChild(td1);
+      var tot = el('input'); tot.type = 'number'; tot.min = '0'; tot.step = '1';
+      var saved = state.cfg.accounts[String(r.a.id)];
+      if (saved && saved.total_credits !== undefined && saved.total_credits !== null) tot.value = saved.total_credits;
+      var up = state.usage[String(r.a.id)]; var lim = up && up.kiro_credits && up.kiro_credits.limit_requests;
+      tot.placeholder = lim ? String(lim) : '上游未返回';
+      tot.oninput = function(){ var v = num(tot); var c = acfg(r.a.id); if (v === null) delete c.total_credits; else c.total_credits = v; recompute(); };
+      var td2 = el('td'); td2.appendChild(tot); tr.appendChild(td2);
+      [[r.cpc,4],[r.credit,2],[r.std,2],[r.vpc,4],[r.mult,3]].forEach(function(p){ tr.appendChild(el('td', fmt(p[0], p[1]), 'num')); });
+      tb.appendChild(tr);
+    });
+  }
+
+  function renderModels(selected){
+    var by = {}, totalCredit = 0;
+    state.stats.forEach(function(r){
+      if (!selected[r.account_id]) return;
+      var m = by[r.model] || (by[r.model] = { req:0, credit:0, matched:0, std:0 });
+      m.req += r.requests; m.credit += r.credit; m.matched += r.matched_credit; m.std += r.standard_cost; totalCredit += r.credit;
+    });
+    return { by:by, total:totalCredit };
+  }
+
+  function recompute(){
+    var rows = perAccount();
+    renderAccounts(rows);
+    var sel = {}, wSum = 0, cSum = 0, stdSum = 0, matchedSum = 0, reqMatched = 0, missing = [];
+    var weighting = $('weight').value;
+    rows.forEach(function(r){
+      if (!r.included) return;
+      sel[r.a.id] = true;
+      stdSum += r.std; matchedSum += r.matched;
+      if (r.cpc === null) { missing.push(r.a.name || ('#' + r.a.id)); return; }
+      var w = weighting === 'capacity' ? (r.total || 0) : r.credit;
+      wSum += w; cSum += r.cpc * w;
+    });
+    state.stats.forEach(function(s){ if (sel[s.account_id]) reqMatched += s.matched_requests; });
+    var cpc = wSum > 0 ? cSum / wSum : null;
+    var vpc = matchedSum > 0 ? stdSum / matchedSum : null;
+    var cpu = (cpc !== null && vpc) ? cpc / vpc : null;
+    $('rCpc').textContent = fmt(cpc, 4);
+    $('rVpc').textContent = vpc ? '$' + fmt(vpc, 4) : '—';
+    $('rCpu').textContent = fmt(cpu, 4);
+    $('rMult').textContent = cpu !== null ? fmt(multFor(cpu), 3) : '—';
+    $('rBe').textContent = cpu !== null ? fmt(cpu / unitPrice(), 3) : '—';
+    var g = state.groups.filter(function(x){ return String(x.id) === $('group').value; })[0];
+    if (g && cpu !== null && g.rate_multiplier > 0) {
+      var gm = 1 - cpu / (g.rate_multiplier * unitPrice());
+      var e = $('rCur'); e.textContent = fmt(gm * 100, 1) + '%（倍率 ' + g.rate_multiplier + '）';
+      e.className = 'v num' + (gm < 0 ? ' bad' : gm < margin() ? ' warn' : '');
+    } else { $('rCur').textContent = '—'; $('rCur').className = 'v num'; }
+
+    var warns = [];
+    if (missing.length) warns.push('以下账号缺少采购成本或总可用积分，未计入成本：' + missing.join('、'));
+    if (weighting === 'usage' && wSum === 0 && !missing.length && Object.keys(sel).length) warns.push('统计期内勾选账号没有消耗，无法按消耗加权，请改用"按账号总可用积分"或拉长统计期。');
+    if (reqMatched > 0 && reqMatched < 50) warns.push('统计期内只有 ' + reqMatched + ' 次可用请求，每积分价值波动可能较大。');
+    if (!vpc) warns.push('统计期内没有可关联到使用记录的请求，无法计算每积分价值。');
+    $('rWarn').textContent = warns.join(' ');
+
+    var md = renderModels(sel), tb = $('models'); tb.textContent = '';
+    Object.keys(md.by).sort(function(a,b){ return md.by[b].credit - md.by[a].credit; }).forEach(function(k){
+      var m = md.by[k], v = m.matched > 0 ? m.std / m.matched : null;
+      var tr = el('tr');
+      tr.appendChild(el('td', k));
+      [[m.req,0],[m.credit,2],[m.std,2],[v,4]].forEach(function(p){ tr.appendChild(el('td', fmt(p[0],p[1]), 'num')); });
+      tr.appendChild(el('td', md.total > 0 ? fmt(m.credit / md.total * 100, 1) + '%' : '—', 'num'));
+      tr.appendChild(el('td', (cpc !== null && v) ? fmt(multFor(cpc / v), 3) : '—', 'num'));
+      tb.appendChild(tr);
+    });
+    if (!tb.children.length) { var tr = el('tr'); var td = el('td','统计期内没有数据','muted'); td.colSpan = 7; tr.appendChild(td); tb.appendChild(tr); }
+  }
+
+  function listAll(path){
+    var out = [];
+    function page(p){
+      return api('GET', path + (path.indexOf('?') >= 0 ? '&' : '?') + 'page=' + p + '&page_size=100').then(function(d){
+        out = out.concat(d.items || []);
+        return (d.pages && p < d.pages && p < 20) ? page(p + 1) : out;
+      });
+    }
+    return page(1);
+  }
+
+  function loadStats(){
+    var d = num($('days')); d = d === null ? 30 : Math.max(0, Math.min(3650, Math.round(d)));
+    return api('GET', '/kiro/cost/stats?days=' + d).then(function(s){ state.stats = s.rows || []; });
+  }
+
+  function load(){
+    $('msg').textContent = '加载中…'; $('msg').className = 'muted';
+    return api('GET', '/kiro/cost/config').then(function(v){
+      state.cfg = v.config; state.recharge = v.balance_recharge_multiplier || 1;
+      if (!state.cfg.accounts) state.cfg.accounts = {};
+      $('margin').value = Math.round((state.cfg.margin || 0) * 1000) / 10;
+      $('unit').value = state.cfg.balance_unit_price || '';
+      $('days').value = state.cfg.window_days;
+      $('unitHint').textContent = '当前充值倍率 ' + state.recharge + '，推算值 ' + fmt(1 / state.recharge, 4);
+      return Promise.all([listAll('/accounts?platform=kiro'), listAll('/groups?platform=kiro'), loadStats()]);
+    }).then(function(res){
+      state.accounts = res[0]; state.groups = res[1];
+      var gs = $('group'); var keep = gs.value; gs.textContent = '';
+      gs.appendChild(el('option', '不对照'));
+      gs.lastChild.value = '';
+      state.groups.forEach(function(g){ var o = el('option', g.name + '（倍率 ' + g.rate_multiplier + '）'); o.value = String(g.id); gs.appendChild(o); });
+      if (keep) gs.value = keep; else if (state.groups.length) gs.value = String(state.groups[0].id);
+      recompute();
+      var ids = state.accounts.map(function(a){ return a.id; });
+      if (!ids.length) return;
+      return api('POST', '/accounts/usage/batch', { account_ids: ids }).then(function(u){ state.usage = u.usage || {}; recompute(); },
+        function(){ $('msg').textContent = '上游积分额度查询失败，总可用积分需手填。'; $('msg').className = 'warn'; });
+    }).then(function(){ if ($('msg').className === 'muted') $('msg').textContent = ''; })
+      .catch(function(e){ $('msg').textContent = e.message; $('msg').className = 'bad'; });
+  }
+
+  $('margin').oninput = recompute; $('unit').oninput = recompute; $('weight').onchange = recompute; $('group').onchange = recompute;
+  $('days').onchange = function(){ loadStats().then(recompute).catch(function(e){ $('msg').textContent = e.message; $('msg').className = 'bad'; }); };
+  $('reload').onclick = load;
+  $('save').onclick = function(){
+    var b = $('save'); b.disabled = true; $('saveMsg').textContent = '';
+    var d = num($('days'));
+    var body = { margin: margin(), window_days: d === null ? 30 : Math.max(0, Math.round(d)), accounts: state.cfg.accounts };
+    var u = num($('unit')); if (u && u > 0) body.balance_unit_price = u;
+    api('PUT', '/kiro/cost/config', body).then(function(c){ state.cfg = c; if (!state.cfg.accounts) state.cfg.accounts = {}; $('saveMsg').textContent = '已保存'; $('saveMsg').className = 'muted'; },
+      function(e){ $('saveMsg').textContent = e.message; $('saveMsg').className = 'bad'; }).then(function(){ b.disabled = false; });
+  };
+  load();
+})();
+</script>
+</body>
+</html>

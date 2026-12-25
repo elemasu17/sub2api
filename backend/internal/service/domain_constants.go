@@ -55,9 +55,7 @@ const (
 	// PlatformOllamaCloud 是 Ollama Cloud 订阅制聚合上游。
 	PlatformOllamaCloud = domain.PlatformOllamaCloud
 	PlatformComposite   = domain.PlatformComposite
-	// PlatformKiro is retained for unsupported-platform threshold tests and legacy
-	// account rows. Scheduling-threshold evaluation never pauses kiro accounts.
-	PlatformKiro = "kiro"
+	PlatformKiro        = domain.PlatformKiro
 )
 
 // 账号接入模式（国产供应商）：按量付费 vs Coding Plan。
@@ -149,6 +147,8 @@ var AllowedQuotaPlatforms = domain.ConcretePlatformIDs()
 // openai/anthropic/grok 有原生用量窗口；kimi/zhipu/minimax 的 Coding Plan 同样暴露
 // 5h/weekly 滚动窗口，纳入阈值评估。deepseek 为余额型，走余额检测而非阈值。
 // OpenCode Go 与 Command Code 的订阅套餐另有月度窗口。
+// kiro 是 credits 制：额度由 getUsageLimits 快照与 model_rate_limits["KiroCredits"]
+// 冷却管理，没有可用于阈值评估的 token 用量窗口，因此不纳入本列表。
 // ollama_cloud 仅 legacy 账号有 5h/7d 滚动窗口可等 reset；credits 型是月度美元
 // 信用池、没有窗口 reset，评估器候选恒空（见 ollamaCloudThresholdCandidates）。
 var AllowedSchedulingThresholdPlatforms = []string{

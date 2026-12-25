@@ -151,7 +151,7 @@ func testCodexImportPostgresInitialRowAndReplay(t *testing.T, unscheduled bool) 
 	model := &pausedImportModelFixture{}
 	h := &AccountHandler{cfg: cfg, adminService: admin,
 		openaiOAuthService: service.NewOpenAIOAuthService(nil, oauth),
-		accountTestService: service.NewAccountTestService(accounts, nil, nil, nil, nil, model, cfg, nil),
+		accountTestService: service.NewAccountTestService(accounts, nil, nil, nil, nil, nil, model, cfg, nil),
 	}
 	users := repository.NewUserRepository(client, db)
 	owner := &service.User{Email: "operator@example.test", PasswordHash: "unused-fixture-hash", Role: service.RoleAdmin, Status: service.StatusActive, Concurrency: 1}

@@ -1109,7 +1109,8 @@ func decodeUpstreamBillingProbeSnapshot(extra map[string]any) *UpstreamBillingPr
 // type=apikey by the admin form, so only pre-existing type=upstream rows
 // cannot turn the probe on.
 func IsUpstreamBillingProbeIdentity(platform, accountType string) bool {
-	return accountType == AccountTypeAPIKey && domain.IsConcretePlatform(platform)
+	// fork：kiro 走 getUsageLimits credits 快照，不做上游计费探测。
+	return accountType == AccountTypeAPIKey && domain.IsConcretePlatform(platform) && platform != PlatformKiro
 }
 
 func isUpstreamBillingProbeAccount(account *Account) bool {

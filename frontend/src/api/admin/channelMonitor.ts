@@ -17,6 +17,7 @@ export type Provider =
   | 'minimax'
   | 'opencode_go'
   | 'ollama_cloud'
+  | 'kiro'
 export type MonitorStatus = 'operational' | 'degraded' | 'failed' | 'error'
 export type BodyOverrideMode = 'off' | 'merge' | 'replace'
 export type APIMode = 'chat_completions' | 'responses'

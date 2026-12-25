@@ -981,6 +981,7 @@ export default {
         typesafe: 'TypeSafe / Jev',
         ollama_cloud: 'Ollama Cloud',
         composite: 'Composite',
+        kiro: 'Kiro',
       },
       saving: '保存中...',
       noGroups: '暂无分组',

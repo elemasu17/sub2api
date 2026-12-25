@@ -19,6 +19,9 @@ const (
 	PlatformGatewayGemini PlatformGateway = "gemini"
 	// PlatformGatewayAntigravity 由 Antigravity 网关处理。
 	PlatformGatewayAntigravity PlatformGateway = "antigravity"
+	// PlatformGatewayKiro 由 KiroGatewayService 处理（fork：入站走 Anthropic Messages
+	// 入口，按 account.Platform 分流到 kiro 网关）。
+	PlatformGatewayKiro PlatformGateway = "kiro"
 )
 
 // PlatformSpec 描述一个具体（非 composite）平台。
@@ -50,6 +53,8 @@ var platformList = []PlatformSpec{
 	{ID: PlatformCline, DisplayName: "Cline", Gateway: PlatformGatewayOpenAI},
 	// Ollama Cloud 定价目录没有 ollama 条目，LiteLLMProvider 留空（不支持从定价目录同步模型）。
 	{ID: PlatformOllamaCloud, DisplayName: "Ollama Cloud", Gateway: PlatformGatewayOpenAI},
+	// fork：Kiro 不参与组合分组（见 IsCompositeMemberPlatform），定价目录无对应 provider。
+	{ID: PlatformKiro, DisplayName: "Kiro", Gateway: PlatformGatewayKiro},
 }
 
 var platformIndex = func() map[string]int {
@@ -87,6 +92,13 @@ func IsGroupPlatform(id string) bool {
 	return id == PlatformComposite || IsConcretePlatform(id)
 }
 
+// IsCompositeMemberPlatform 报告具体平台能否被组合分组吸纳：作为组合路由目标、
+// 参与组合分组的逐平台回退与默认模型列表。fork：kiro 已登记为具体平台（分组、
+// 额度、调度快照等照常生效），但不参与组合分组——这是 Kiro 首期上线的刻意范围。
+func IsCompositeMemberPlatform(id string) bool {
+	return IsConcretePlatform(id) && id != PlatformKiro
+}
+
 // ConcretePlatformIDs 返回全部具体平台标识，按展示顺序。
 func ConcretePlatformIDs() []string {
 	return PlatformIDsWhere(func(PlatformSpec) bool { return true })
@@ -109,6 +121,7 @@ var compositePrecedenceHead = []string{PlatformAnthropic, PlatformGemini, Platfo
 // CompositePrecedencePlatformIDs 返回按平台依次回退时的顺序：组合分组在请求目标
 // 解析前逐平台查找定价 / 模型映射（先命中者生效）、拼接默认模型列表，以及调度快照
 // 遍历。沿用历史顺序 anthropic、gemini、openai，其余按展示顺序，新登记的平台追加在末尾。
+// fork：不参与组合分组的平台（kiro）不在其中，调度快照遍历单独追加。
 func CompositePrecedencePlatformIDs() []string {
 	out := make([]string, 0, len(platformList))
 	seen := make(map[string]struct{}, len(platformList))
@@ -119,7 +132,7 @@ func CompositePrecedencePlatformIDs() []string {
 		}
 	}
 	for _, spec := range platformList {
-		if _, ok := seen[spec.ID]; !ok {
+		if _, ok := seen[spec.ID]; !ok && IsCompositeMemberPlatform(spec.ID) {
 			out = append(out, spec.ID)
 		}
 	}

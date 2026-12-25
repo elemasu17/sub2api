@@ -102,7 +102,7 @@ func newKeyBillingRouteTestRouter(runMode string, groups service.GroupRepository
 		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
 	)
 	gatewayHandler := handler.NewGatewayHandler(
-		gatewayService, openAIGatewayService, nil, nil, nil, nil, nil, nil,
+		gatewayService, openAIGatewayService, nil, nil, nil, nil, nil, nil, nil,
 		apiKeyService, nil, nil, nil, nil, cfg, nil,
 	)
 

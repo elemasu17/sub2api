@@ -705,6 +705,10 @@ func (s *SchedulerSnapshotService) handleBulkAccountEvent(ctx context.Context, p
 		}
 		accountGroupIDs := s.normalizeGroupIDs(account.GroupIDs)
 		switch {
+		case account.Platform == PlatformKiro:
+			// kiro 只能混入 anthropic（协议层不认识 Gemini），不清理 gemini 快照。
+			addPlatformGroups(PlatformKiro, accountGroupIDs)
+			addPlatformGroups(PlatformAnthropic, accountGroupIDs)
 		case account.Platform != PlatformAntigravity && isConcreteRequestPlatform(account.Platform):
 			addPlatformGroups(account.Platform, accountGroupIDs)
 		case account.Platform == PlatformAntigravity:
@@ -917,12 +921,18 @@ func (s *SchedulerSnapshotService) rebuildByAccount(ctx context.Context, account
 		buckets = append(buckets, s.bucketsForPlatform(PlatformAnthropic, groupIDs, seen)...)
 		buckets = append(buckets, s.bucketsForPlatform(PlatformGemini, groupIDs, seen)...)
 	}
+	if account.Platform == PlatformKiro && account.IsMixedSchedulingEnabled() {
+		// kiro 只能混入 anthropic，不认识 Gemini 协议。
+		buckets = append(buckets, s.bucketsForPlatform(PlatformAnthropic, groupIDs, seen)...)
+	}
 	return s.rebuildBuckets(ctx, buckets, reason)
 }
 
 // schedulerSnapshotPlatforms 返回需要维护调度快照的全部具体平台（平台清单）。
+// fork：kiro 不参与组合分组、不在 CompositePrecedencePlatformIDs 中，这里单独追加——
+// 漏掉它会让 Kiro 账号的冷却变更永远不触发调度快照失效（I6）。
 func schedulerSnapshotPlatforms() []string {
-	return domain.CompositePrecedencePlatformIDs()
+	return append(domain.CompositePrecedencePlatformIDs(), PlatformKiro)
 }
 
 // 生命周期辅助函数有意排除 group0；full rebuild 构造 group0 canonical 集时必须显式调用 canonical helper。
@@ -1572,7 +1582,8 @@ func (s *SchedulerSnapshotService) loadAccountsFromDB(ctx context.Context, bucke
 	}
 	platforms := []string{bucket.Platform}
 	if useMixed {
-		platforms = append(platforms, PlatformAntigravity)
+		// fork：anthropic 分组的混合调度除了 antigravity 还会带上 kiro。
+		platforms = mixedSchedulingPlatforms(bucket.Platform)
 	}
 	// Cache the configured pool, as model availability does. Time-based blocks
 	// must be checked on each read so expiry needs no write or outbox event.
@@ -1582,7 +1593,7 @@ func (s *SchedulerSnapshotService) loadAccountsFromDB(ctx context.Context, bucke
 	}
 	filtered := make([]Account, 0, len(accounts))
 	for _, acc := range accounts {
-		if acc.Platform == PlatformAntigravity && !acc.IsMixedSchedulingEnabled() {
+		if acc.Platform != bucket.Platform && !isMixedScheduledAccount(&acc) {
 			continue
 		}
 		filtered = append(filtered, acc)

@@ -518,7 +518,20 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		if isPoolRequest {
 			attemptCtx = compositePoolAttemptContext(attemptCtx, account)
 		}
-		if account.Platform == service.PlatformGemini {
+		if account.Platform == service.PlatformKiro {
+			// Codex 客户端专用（/backend-api/codex/responses）：跟 /v1/messages
+			// 走的是同一个 h.kiroGatewayService，只是入口方法不同——两者共享
+			// forwardUpstream 这同一套核心转发引擎（配额/重试/模型限流），见
+			// KiroGatewayService.ForwardAsResponses 的文档。
+			if h.kiroGatewayService == nil {
+				h.responsesErrorResponse(c, http.StatusBadGateway, "upstream_error", "Kiro gateway service is not configured")
+				if accountReleaseFunc != nil {
+					accountReleaseFunc()
+				}
+				return
+			}
+			result, err = h.kiroGatewayService.ForwardAsResponses(attemptCtx, c, account, forwardBody, parsedReq)
+		} else if account.Platform == service.PlatformGemini {
 			if h.geminiCompatService == nil {
 				h.responsesErrorResponse(c, http.StatusBadGateway, "upstream_error", "Gemini compatibility service is not configured")
 				if accountReleaseFunc != nil {

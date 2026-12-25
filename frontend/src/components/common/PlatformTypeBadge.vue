@@ -80,6 +80,8 @@ interface Props {
   platform: AccountPlatform
   type: AccountType
   authMode?: string
+  /** Kiro credentials.auth_method：social / builder_id / idc / api_key */
+  kiroAuthMethod?: string
   planType?: string
   privacyMode?: string
   subscriptionExpiresAt?: string
@@ -93,7 +95,18 @@ const normalizedAuthMode = computed(() =>
   (props.authMode || '').trim().toLowerCase().replace(/[\s_-]+/g, '')
 )
 
+const kiroAuthLabels: Record<string, string> = {
+  social: 'Social',
+  builderid: 'Builder ID',
+  idc: 'IdC',
+  apikey: 'API Key'
+}
+
 const typeLabel = computed(() => {
+  if (props.platform === 'kiro') {
+    const key = (props.kiroAuthMethod || '').trim().toLowerCase().replace(/[\s_-]+/g, '')
+    if (kiroAuthLabels[key]) return kiroAuthLabels[key]
+  }
   if (props.platform === 'openai' && props.type === 'oauth') {
     if (normalizedAuthMode.value === 'agentidentity') return 'Agent Identity'
     if (normalizedAuthMode.value === 'personalaccesstoken') return 'PAT'
@@ -124,6 +137,8 @@ const planLabel = computed(() => {
     const label = openAIPlanTypeLabel(props.planType)
     if (label) return label
   }
+  // Kiro 订阅名原样展示（Kiro Free / Kiro Pro / Kiro Pro+ / Kiro Power）
+  if (props.platform === 'kiro') return props.planType || ''
   switch (normalizedPlanType.value) {
     case 'plus':
       return 'Plus'
@@ -200,6 +215,9 @@ const platformClass = computed(() => {
   if (props.platform === 'minimax') {
     return 'bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-400'
   }
+  if (props.platform === 'kiro') {
+    return 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400'
+  }
   return 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400'
 })
 
@@ -227,6 +245,9 @@ const typeClass = computed(() => {
   }
   if (props.platform === 'minimax') {
     return 'bg-rose-100 text-rose-600 dark:bg-rose-900/30 dark:text-rose-400'
+  }
+  if (props.platform === 'kiro') {
+    return 'bg-amber-100 text-amber-600 dark:bg-amber-900/30 dark:text-amber-400'
   }
   return 'bg-blue-100 text-blue-600 dark:bg-blue-900/30 dark:text-blue-400'
 })
