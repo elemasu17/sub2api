@@ -5,6 +5,8 @@ export default {
   stable020: 'Stable 020 (recommended)',
   stable015: 'Stable 015 (balanced)',
   discount010: 'Discount 010 (may sell out)',
+  claudeTitle: 'Connect Claude Desktop',
+  claudeKiro: 'Kiro Claude (standard price)',
   account: 'Account: {email}',
   confirmCode: 'Enter the last four characters shown in your installer',
   approve: 'Authorize this device',

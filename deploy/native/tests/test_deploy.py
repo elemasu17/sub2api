@@ -333,6 +333,27 @@ class DeploymentTests(unittest.TestCase):
         self.assertFalse(deploy._image_8k_transition(deploy.KIRO_METERS_PREVIOUS, deploy.KIRO_METERS_TARGET,
                                                      deploy.KIRO_METERS_BEFORE))
 
+    def test_claude_group_transition_chains_from_kiro_meters(self):
+        self.assertEqual(deploy.CLAUDE_GROUP_PREVIOUS, deploy.KIRO_METERS_TARGET)
+        self.assertEqual(deploy.CLAUDE_GROUP_BEFORE, deploy.KIRO_METERS_AFTER)
+        self.assertNotIn(deploy.CLAUDE_GROUP_AFTER, (deploy.KIRO_METERS_BEFORE, deploy.KIRO_METERS_AFTER))
+        previous = {'migration_fingerprint': deploy.CLAUDE_GROUP_PREVIOUS}
+        target = {'migration_fingerprint': deploy.CLAUDE_GROUP_TARGET}
+        for before in (deploy.CLAUDE_GROUP_BEFORE, deploy.CLAUDE_GROUP_AFTER):
+            self.assertEqual(
+                deploy._validate_recovery_preconditions(self.old, previous, target, True, before),
+                deploy.CLAUDE_GROUP_AFTER,
+            )
+        for args in ((target, previous, deploy.CLAUDE_GROUP_AFTER), (previous, target, deploy.KIRO_METERS_BEFORE),
+                     (previous, target, 'unexpected-state')):
+            with self.assertRaisesRegex(RuntimeError, 'migration fingerprint changed'):
+                deploy._validate_recovery_preconditions(self.old, args[0], args[1], True, args[2])
+        entry = deploy._additive_transition(deploy.CLAUDE_GROUP_PREVIOUS, deploy.CLAUDE_GROUP_TARGET,
+                                            deploy.CLAUDE_GROUP_BEFORE)
+        self.assertEqual(entry['approval'], 'claude-group-approval.json')
+        self.assertTrue(deploy._additive_rollback(deploy.CLAUDE_GROUP_PREVIOUS, deploy.CLAUDE_GROUP_TARGET,
+                                                  deploy.CLAUDE_GROUP_BEFORE, deploy.CLAUDE_GROUP_AFTER))
+
     def _kiro_stage(self):
         stage = self.releases / '.staged-input'
         self._write_release(stage, '1.0.2')

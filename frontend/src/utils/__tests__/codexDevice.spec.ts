@@ -34,6 +34,10 @@ describe('device registration exchange', () => {
     expect(deviceIntent()).toMatchObject({ group: 11, account: 7 })
     captureDeviceFragment(connectPath, '#WXYZ-ABCD-5672', 'register', '1', '12')
     expect(deviceIntent()?.group).toBe(12)
+    captureDeviceFragment(connectPath, '#WXYZ-ABCD-5672', 'register', '1', '18')
+    expect(deviceIntent()?.group).toBe(18)
+    captureDeviceFragment(connectPath, '#WXYZ-ABCD-5672', 'register', '1', '13')
+    expect(deviceIntent()).toBeNull()
   })
   it('opens the chosen form once for a signed-out device holder', () => {
     for (const form of ['login', 'register']) {

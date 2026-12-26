@@ -9,7 +9,7 @@ const storageKey = 'codex.device.intent.v1'
 const ttl = 15 * 60 * 1000
 
 export const deviceGroupLabels = {
-  12: 'codexConnect.stable020', 11: 'codexConnect.stable015', 9: 'codexConnect.discount010'
+  12: 'codexConnect.stable020', 11: 'codexConnect.stable015', 9: 'codexConnect.discount010', 18: 'codexConnect.claudeKiro'
 } as const
 type GroupID = keyof typeof deviceGroupLabels
 type Intent = { code: string; expires: number; account?: number; group: GroupID; local?: true }
@@ -26,7 +26,7 @@ export function deviceIntent(): Intent | null {
     const value = JSON.parse(sessionStorage.getItem(storageKey) || 'null')
     if (value && codePattern.test(value.code) && Number.isSafeInteger(value.expires) && value.expires > Date.now()) {
       const group = value.group === undefined ? 9 : value.group
-      if (group === 9 || group === 11 || group === 12) {
+      if (group === 9 || group === 11 || group === 12 || group === 18) {
         return { code: value.code, expires: value.expires, account: value.account, group, ...(value.local === true ? { local: true as const } : {}) }
       }
     }
@@ -48,7 +48,7 @@ export function bindDeviceAccount(account: number) {
 
 function installerGroup(marker: unknown, group: unknown): GroupID | undefined {
   if (marker === undefined && group === undefined) return 9
-  if (marker === '1' && (group === '9' || group === '11' || group === '12')) return Number(group) as GroupID
+  if (marker === '1' && (group === '9' || group === '11' || group === '12' || group === '18')) return Number(group) as GroupID
 }
 
 export function captureDeviceFragment(path: string, hash: string, form?: unknown, groups?: unknown, selected?: unknown, local?: unknown) {

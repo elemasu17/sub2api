@@ -91,10 +91,11 @@ describe('browser device confirmation', () => {
     returned.unmount()
   })
 
-  it.each([12, 9])('submits group %i for a current installer', async id => {
+  it.each([12, 9, 18])('submits group %i for a current installer', async id => {
     captureDeviceFragment(connectPath, '#' + code, undefined, '1', String(id))
     const view = mount(CodexConnectView)
-    expect(view.get('dd').text()).toBe(id === 12 ? 'codexConnect.stable020' : 'codexConnect.discount010')
+    expect(view.get('dd').text()).toBe({ 12: 'codexConnect.stable020', 9: 'codexConnect.discount010', 18: 'codexConnect.claudeKiro' }[id])
+    expect(view.get('h1').text()).toBe(id === 18 ? 'codexConnect.claudeTitle' : 'codexConnect.title')
     await view.get('input[maxlength="4"]').setValue('2345')
     fetchMock.mockResolvedValueOnce({ ok: true, json: () => ({ code: 0 }) })
     await view.get('form').trigger('submit')
