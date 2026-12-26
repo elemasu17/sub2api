@@ -441,6 +441,17 @@ KIRO_METERS_TARGET = '8d0248d7fb40e9c00d02943d04f78f376a512e84a0e38c4f03579efebe
 KIRO_METERS_BEFORE = IMAGE_8K_AFTER
 KIRO_METERS_AFTER = 'a4f29588b663222c8eed0e4d894c80e3f0cf0f593e0f221047215a6f65f3e9a3'
 
+# Reviewed change: only 260_codex_device_claude_group.sql, which widens the
+# group_id CHECK on the two short-lived pairing tables from (9, 11, 12) to
+# (9, 11, 12, 18). Rows the previous release writes still pass, and it rejects
+# group 18 in code, so it keeps working on the migrated database. BEFORE is the
+# kiro_usage_meters result read back on both nodes on 2026-12-26; AFTER appends
+# the 260 row in the production (glibc en_US.UTF-8) filename order.
+CLAUDE_GROUP_PREVIOUS = KIRO_METERS_TARGET
+CLAUDE_GROUP_TARGET = '5e43af53ee14ebddcda4bedee912258619a942b73d4d3326771df9a97f8e1c25'
+CLAUDE_GROUP_BEFORE = KIRO_METERS_AFTER
+CLAUDE_GROUP_AFTER = '089ae119c556e165bcda2a54e945cadf8c927bb50d85bf61cc7c28c07353c03a'
+
 # Each entry permits exactly one directional transition and requires its own
 # root-only approval file under /opt/sub2api/ops.
 ADDITIVE_TRANSITIONS = (
@@ -448,6 +459,8 @@ ADDITIVE_TRANSITIONS = (
      'before': IMAGE_8K_BEFORE, 'after': IMAGE_8K_AFTER, 'approval': 'image-8k-approval.json'},
     {'name': 'kiro_usage_meters', 'previous': KIRO_METERS_PREVIOUS, 'target': KIRO_METERS_TARGET,
      'before': KIRO_METERS_BEFORE, 'after': KIRO_METERS_AFTER, 'approval': 'kiro-meters-approval.json'},
+    {'name': 'codex_claude_group', 'previous': CLAUDE_GROUP_PREVIOUS, 'target': CLAUDE_GROUP_TARGET,
+     'before': CLAUDE_GROUP_BEFORE, 'after': CLAUDE_GROUP_AFTER, 'approval': 'claude-group-approval.json'},
 )
 
 

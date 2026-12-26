@@ -142,23 +142,40 @@ func loadCodexGrant(ctx context.Context, client *dbent.Client, byUserCode bool, 
 	return grant, err
 }
 
-func codexDeviceGroupName(groupID int64) string {
+// CodexClaudeGroupID is the Claude group that the AIBJ Connect helper pairs
+// Claude Desktop with. It is served by Kiro accounts, not OpenAI ones.
+const CodexClaudeGroupID int64 = 18
+
+type codexDeviceGroup struct {
+	name, platform, keyName string
+}
+
+// Only these groups can be paired from the desktop helpers. Approval also
+// requires the stored group to keep this exact name and platform.
+func codexDeviceGroupFor(groupID int64) (codexDeviceGroup, bool) {
 	switch groupID {
 	case CodexLegacyGroupID:
-		return "特惠010"
+		return codexDeviceGroup{"特惠010", PlatformOpenAI, "Codex Desktop"}, true
 	case 11:
-		return "稳定015"
+		return codexDeviceGroup{"稳定015", PlatformOpenAI, "Codex Desktop"}, true
 	case 12:
-		return "稳定020"
+		return codexDeviceGroup{"稳定020", PlatformOpenAI, "Codex Desktop"}, true
+	case CodexClaudeGroupID:
+		return codexDeviceGroup{"正价Kiro-Claude", PlatformKiro, "Claude Desktop"}, true
 	default:
-		return ""
+		return codexDeviceGroup{}, false
 	}
+}
+
+func codexDeviceGroupName(groupID int64) string {
+	g, _ := codexDeviceGroupFor(groupID)
+	return g.name
 }
 
 // Check status and eligibility again on approval, delivery and activation.
 func (s *CodexDeviceService) eligible(ctx context.Context, uid, groupID int64) (*User, error) {
-	name := codexDeviceGroupName(groupID)
-	if name == "" {
+	want, ok := codexDeviceGroupFor(groupID)
+	if !ok {
 		return nil, errCodexGroup
 	}
 	u, err := s.Keys.userRepo.GetByID(ctx, uid)
@@ -172,7 +189,7 @@ func (s *CodexDeviceService) eligible(ctx context.Context, uid, groupID int64) (
 		}
 		return nil, err
 	}
-	if !u.IsActive() || !g.IsActive() || g.ID != groupID || g.Name != name || g.Platform != PlatformOpenAI || !s.Keys.canUserBindGroup(ctx, u, g) {
+	if !u.IsActive() || !g.IsActive() || g.ID != groupID || g.Name != want.name || g.Platform != want.platform || !s.Keys.canUserBindGroup(ctx, u, g) {
 		return nil, errCodexGroup
 	}
 	return u, nil
@@ -270,7 +287,11 @@ func (s *CodexDeviceService) Exchange(ctx context.Context, code string, ack bool
 
 func (s *CodexDeviceService) provisionalKey(ctx context.Context, client *dbent.Client, g codexGrant, code string) (string, error) {
 	if !g.key.Valid {
-		k, err := s.Keys.Create(ctx, g.user.Int64, CreateAPIKeyRequest{Name: "Codex Desktop", GroupID: &g.group})
+		keyName := "Codex Desktop"
+		if want, ok := codexDeviceGroupFor(g.group); ok {
+			keyName = want.keyName
+		}
+		k, err := s.Keys.Create(ctx, g.user.Int64, CreateAPIKeyRequest{Name: keyName, GroupID: &g.group})
 		if err != nil {
 			return "", err
 		}
