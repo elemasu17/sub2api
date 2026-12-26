@@ -184,8 +184,19 @@ ul.def li{margin:3px 0}
     });
   }
 
+  // 结果单元格按账号保存引用。输入框打字时只刷新这些单元格，不重建表格：
+  // 重建会替换正在输入的输入框，焦点丢失，每次只能输入一个字符。
+  var accountCells = {};
+  function updateAccountCells(rows){
+    rows.forEach(function(r){
+      var cells = accountCells[r.a.id];
+      if (!cells) return;
+      [[r.cpc,4],[r.credit,2],[r.std,2],[r.vpc,4],[r.mult,3]].forEach(function(p, i){ cells[i].textContent = fmt(p[0], p[1]); });
+    });
+  }
+
   function renderAccounts(rows){
-    var tb = $('accounts'); tb.textContent = '';
+    var tb = $('accounts'); tb.textContent = ''; accountCells = {};
     if (!rows.length) { var tr = el('tr'); var td = el('td','没有 Kiro 账号','muted'); td.colSpan = 9; tr.appendChild(td); tb.appendChild(tr); return; }
     rows.forEach(function(r){
       var tr = el('tr');
@@ -196,16 +207,16 @@ ul.def li{margin:3px 0}
       name.appendChild(el('div', '#' + r.a.id + ' · ' + (r.a.status || ''), 'muted'));
       tr.appendChild(name);
       var cost = el('input'); cost.type = 'number'; cost.min = '0'; cost.step = '0.01'; cost.value = r.cost || '';
-      cost.oninput = function(){ acfg(r.a.id).purchase_cost = num(cost) || 0; recompute(); };
+      cost.oninput = function(){ acfg(r.a.id).purchase_cost = num(cost) || 0; recompute(true); };
       var td1 = el('td'); td1.appendChild(cost); tr.appendChild(td1);
       var tot = el('input'); tot.type = 'number'; tot.min = '0'; tot.step = '1';
       var saved = state.cfg.accounts[String(r.a.id)];
       if (saved && saved.total_credits !== undefined && saved.total_credits !== null) tot.value = saved.total_credits;
       var up = state.usage[String(r.a.id)]; var lim = up && up.kiro_credits && up.kiro_credits.limit_requests;
       tot.placeholder = lim ? String(lim) : '上游未返回';
-      tot.oninput = function(){ var v = num(tot); var c = acfg(r.a.id); if (v === null) delete c.total_credits; else c.total_credits = v; recompute(); };
+      tot.oninput = function(){ var v = num(tot); var c = acfg(r.a.id); if (v === null) delete c.total_credits; else c.total_credits = v; recompute(true); };
       var td2 = el('td'); td2.appendChild(tot); tr.appendChild(td2);
-      [[r.cpc,4],[r.credit,2],[r.std,2],[r.vpc,4],[r.mult,3]].forEach(function(p){ tr.appendChild(el('td', fmt(p[0], p[1]), 'num')); });
+      accountCells[r.a.id] = [[r.cpc,4],[r.credit,2],[r.std,2],[r.vpc,4],[r.mult,3]].map(function(p){ var td = el('td', fmt(p[0], p[1]), 'num'); tr.appendChild(td); return td; });
       tb.appendChild(tr);
     });
   }
@@ -220,9 +231,10 @@ ul.def li{margin:3px 0}
     return { by:by, total:totalCredit };
   }
 
-  function recompute(){
+  // keepInputs 为 true 时来自账号表里的输入框：保留输入框，只刷新结果单元格。
+  function recompute(keepInputs){
     var rows = perAccount();
-    renderAccounts(rows);
+    if (keepInputs === true) updateAccountCells(rows); else renderAccounts(rows);
     var sel = {}, wSum = 0, cSum = 0, stdSum = 0, matchedSum = 0, reqMatched = 0, missing = [];
     var weighting = $('weight').value;
     rows.forEach(function(r){
