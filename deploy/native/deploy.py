@@ -429,15 +429,59 @@ IMAGE_8K_TARGET = '13fdfb920d6e56df933dfcecb4a3687ef69a0ba00baf1ac7f6e54859d6074
 IMAGE_8K_BEFORE = '7aa99920a24b4d776a8e4c8f3371ef35ebf3a56911d426fee61443d73459fe7e'
 IMAGE_8K_AFTER = 'fadb3a7979c578abfc0f3e43823d6250155a7ffa660dc3ad984b8daaaf04ed56'
 
+# Reviewed additive change: only 259_kiro_usage_meters.sql (a new standalone
+# table and its two indexes; no existing table is touched). 0.2.32-aibj.36 ->
+# the Kiro self-use release. BEFORE/AFTER were computed on a restored copy of
+# the production database (314 and 315 applied migrations).
+KIRO_METERS_PREVIOUS = IMAGE_8K_TARGET
+KIRO_METERS_TARGET = '8d0248d7fb40e9c00d02943d04f78f376a512e84a0e38c4f03579efebe21b84c'
+KIRO_METERS_BEFORE = 'd3d37d20e573978180f6d69e5caabfd625d6c0a2dae9a283e7fa210500e51017'
+KIRO_METERS_AFTER = '70d352923dcd20912b96643d31f684323831d405b3d3429ce1ba67237906c864'
+
+# Each entry permits exactly one directional transition and requires its own
+# root-only approval file under /opt/sub2api/ops.
+ADDITIVE_TRANSITIONS = (
+    {'name': 'image_price_8k', 'previous': IMAGE_8K_PREVIOUS, 'target': IMAGE_8K_TARGET,
+     'before': IMAGE_8K_BEFORE, 'after': IMAGE_8K_AFTER, 'approval': 'image-8k-approval.json'},
+    {'name': 'kiro_usage_meters', 'previous': KIRO_METERS_PREVIOUS, 'target': KIRO_METERS_TARGET,
+     'before': KIRO_METERS_BEFORE, 'after': KIRO_METERS_AFTER, 'approval': 'kiro-meters-approval.json'},
+)
+
+
+def _additive_transition(previous, target, before):
+    for entry in ADDITIVE_TRANSITIONS:
+        if (previous == entry['previous'] and target == entry['target']
+                and before in (entry['before'], entry['after'])):
+            return entry
+    return None
+
+
+def _require_rehearsal_approval(root, transition, archive_sha256, before, previous_commit):
+    """Require the operator's rehearsal approval for this exact archive, origin and DB state."""
+    approval = Path(root) / 'ops' / transition['approval']
+    try:
+        valid = (not approval.is_symlink() and approval.is_file() and approval.stat().st_uid == 0
+                 and not approval.stat().st_mode & 0o077
+                 and json.loads(approval.read_text()) == {'sha256': archive_sha256, 'before': before,
+                                                          'previous_commit': previous_commit})
+    except (OSError, ValueError):
+        valid = False
+    if not valid:
+        raise RuntimeError('missing matching ' + transition['name'] + ' rehearsal approval; refusing to stop')
+
 
 def _image_8k_transition(previous, target, before):
-    return (previous == IMAGE_8K_PREVIOUS and target == IMAGE_8K_TARGET
-            and before in (IMAGE_8K_BEFORE, IMAGE_8K_AFTER))
+    entry = _additive_transition(previous, target, before)
+    return entry is not None and entry['name'] == 'image_price_8k'
+
+
+def _additive_rollback(previous, target, before, observed):
+    entry = _additive_transition(previous, target, before)
+    return entry is not None and observed in (before, entry['after'])
 
 
 def _image_8k_rollback(previous, target, before, observed):
-    return (_image_8k_transition(previous, target, before)
-            and observed in (before, IMAGE_8K_AFTER))
+    return _image_8k_transition(previous, target, before) and _additive_rollback(previous, target, before, observed)
 
 
 def _validate_recovery_preconditions(previous, previous_manifest, manifest, active, before):
@@ -450,8 +494,9 @@ def _validate_recovery_preconditions(previous, previous_manifest, manifest, acti
     previous_fingerprint = _migration_fingerprint(previous_manifest)
     if not target_fingerprint or not previous_fingerprint:
         raise RuntimeError('release migration fingerprint is missing or invalid; refusing to stop')
-    if _image_8k_transition(previous_fingerprint, target_fingerprint, before):
-        return IMAGE_8K_AFTER
+    transition = _additive_transition(previous_fingerprint, target_fingerprint, before)
+    if transition is not None:
+        return transition['after']
     if target_fingerprint != previous_fingerprint:
         raise RuntimeError('release migration fingerprint changed; refusing to stop without a migration-aware rollout')
     if not before:
@@ -478,7 +523,7 @@ def _automatic_rollback(root, record, previous, target, releases, args, migratio
     before = record.get('migration_signature_before')
     target_fingerprint = record.get('migration_fingerprint')
     previous_fingerprint = record.get('previous_migration_fingerprint')
-    compatible = _image_8k_rollback(previous_fingerprint, target_fingerprint, before, migration_after)
+    compatible = _additive_rollback(previous_fingerprint, target_fingerprint, before, migration_after)
     if not compatible and (not target_fingerprint or not previous_fingerprint or target_fingerprint != previous_fingerprint):
         record['rollback_reason'] = 'release migration fingerprint changed or is unavailable; automatic code rollback is forbidden'
         if _record_is_current(root, record):
@@ -502,7 +547,8 @@ def _automatic_rollback(root, record, previous, target, releases, args, migratio
         activate(previous, Path(args.root) / 'current')
         record['auto_rollback'] = True
         if compatible:
-            record['rollback_reason'] = 'verified additive image_price_8k migration is compatible with previous release'
+            name = _additive_transition(previous_fingerprint, target_fingerprint, before)['name']
+            record['rollback_reason'] = 'verified additive ' + name + ' migration is compatible with previous release'
         elif migration_after is None:
             record['rollback_reason'] = 'migration signature after failure was unavailable; release migration fingerprint was unchanged'
         elif migration_after != before:
@@ -567,14 +613,11 @@ def deploy(args):
             verify_runtime_identity(previous, previous_manifest)
         before = migration_signature(args.database)
         expected_after = _validate_recovery_preconditions(previous, previous_manifest, manifest, active, before)
+        transition = None
         if expected_after:
-            # Require the operator's rehearsal approval for this exact archive, origin and DB state.
-            approval = root / 'ops' / 'image-8k-approval.json'
-            if (approval.is_symlink() or not approval.is_file() or approval.stat().st_uid != 0
-                    or approval.stat().st_mode & 0o077
-                    or json.loads(approval.read_text()) != {'sha256': args.sha256, 'before': before,
-                                                           'previous_commit': previous_manifest['commit']}):
-                raise RuntimeError('missing matching image_price_8k rehearsal approval; refusing to stop')
+            transition = _additive_transition(_migration_fingerprint(previous_manifest),
+                                              _migration_fingerprint(manifest), before)
+            _require_rehearsal_approval(root, transition, args.sha256, before, previous_manifest['commit'])
         try:
             # Take the backup while the known-good release is still serving.
             # The short stop/start window is reserved for the release switch.
@@ -663,7 +706,7 @@ def deploy(args):
                 raise RuntimeError('release health check failed')
             record['migration_signature_after'] = migration_signature(args.database)
             if expected_after and record['migration_signature_after'] != expected_after:
-                raise RuntimeError('unexpected signature after image_price_8k migration')
+                raise RuntimeError('unexpected signature after ' + transition['name'] + ' migration')
             record['phase'] = 'completed'
             record_deployment(root, record)
         except BaseException as error:
@@ -716,11 +759,12 @@ def rollback(args):
         raise RuntimeError('deployment record target or previous release is invalid')
     before = record.get('migration_signature_before')
     after = record.get('migration_signature_after')
-    compatible = (_image_8k_rollback(_migration_fingerprint(previous_manifest),
-                                     _migration_fingerprint(target_manifest), before, after)
-                  and after == IMAGE_8K_AFTER
-                  and record.get('migration_fingerprint') == IMAGE_8K_TARGET
-                  and record.get('previous_migration_fingerprint') == IMAGE_8K_PREVIOUS)
+    transition = _additive_transition(_migration_fingerprint(previous_manifest),
+                                      _migration_fingerprint(target_manifest), before)
+    compatible = (transition is not None
+                  and after == transition['after']
+                  and record.get('migration_fingerprint') == transition['target']
+                  and record.get('previous_migration_fingerprint') == transition['previous'])
     if not compatible and (not before or not after or before != after):
         raise RuntimeError('migration signature does not permit code rollback')
     if not compatible and (not record.get('migration_fingerprint')
