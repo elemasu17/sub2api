@@ -36,11 +36,11 @@ func TestBuildListModelsRequestBody(t *testing.T) {
 
 	body, err := BuildListModelsRequestBody("arn:aws:codewhisperer:us-east-1:123456789012:profile/abcdef123456")
 	require.NoError(t, err)
-	require.JSONEq(t, `{"profileArn":"arn:aws:codewhisperer:us-east-1:123456789012:profile/abcdef123456"}`, string(body))
+	require.JSONEq(t, `{"origin":"AI_EDITOR","profileArn":"arn:aws:codewhisperer:us-east-1:123456789012:profile/abcdef123456"}`, string(body))
 
 	emptyBody, err := BuildListModelsRequestBody("  ")
 	require.NoError(t, err)
-	require.JSONEq(t, `{}`, string(emptyBody))
+	require.JSONEq(t, `{"origin":"AI_EDITOR"}`, string(emptyBody))
 }
 
 func TestParseListModelsResponsePrefersPrimaryFieldNames(t *testing.T) {

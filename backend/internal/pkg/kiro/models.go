@@ -75,6 +75,10 @@ var kiroModelAliases = map[string]string{
 	// 命名规律推断。验证后删去这段说明；若被证伪，按上面的教训移除。
 	"claude-opus-5-5":   "claude-opus-5.5",
 	"claude-sonnet-5-5": "claude-sonnet-5.5",
+	// 2026-12-26 真实账号 ListAvailableModels 列出 claude-sonnet-5.6（x1.3
+	// Credit），测试连接 200。同一账号列表里没有 claude-opus-5.6，测试连接返回
+	// INVALID_MODEL_ID，故不收录。
+	"claude-sonnet-5-6": "claude-sonnet-5.6",
 	// 非 Claude 系，点号原生形态本身就等于请求形态——kiroNativeName 的
 	// 透传正则只认 "claude-" 前缀，这三个必须显式收录才能透传，跟
 	// claude-opus-5/claude-sonnet-5（同样无小数点、regex 也不认）是同一
@@ -162,6 +166,7 @@ func DefaultModels() []string {
 		"claude-sonnet-4",
 		"claude-haiku-4.5",
 		"claude-opus-5.5",
+		"claude-sonnet-5.6",
 		"claude-sonnet-5.5",
 		"claude-opus-5",
 		"claude-sonnet-5",

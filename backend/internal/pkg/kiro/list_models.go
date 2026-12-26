@@ -39,15 +39,13 @@ func BuildListModelsURL(region string) string {
 
 // BuildListModelsRequestBody 构造请求体。
 //
-// ⚠️ "profileArn" 这个顶层 JSON 字段名是按同一 AWS 服务下
-// generateAssistantResponse.Request 的既有字段命名类推得出，不是抓包确认——
-// 2026-09-06 那次真实账号验证是手动调用完成的，没有把请求/响应抓包写进
-// 代码库或提交记录（见 ListModelsHostFor 的说明）。字段名如果不对，AWS 对
-// 未知/错误字段的一贯行为是返回明确的 400 ValidationException，不会静默
-// 接受并返回错乱数据——调用方（AccountTestService.fetchKiroUpstreamModels）
-// 已经把这类失败当作可见错误呈现给管理员。上线前应尽量用真实账号验证一次。
+// 2026-12-26 用真实 Social 账号验证：management.us-east-1.kiro.dev 要求
+// "origin"，缺省时返回 400 ValidationException（"Value null at 'origin'
+// failed to satisfy constraint: Member must not be null"）；带上
+// origin=AI_EDITOR 与 profileArn 后返回 200 和完整模型清单（含各模型的
+// rateMultiplier）。origin 取值与转发请求头里的 Origin 一致。
 func BuildListModelsRequestBody(profileArn string) ([]byte, error) {
-	body := map[string]any{}
+	body := map[string]any{"origin": "AI_EDITOR"}
 	if arn := strings.TrimSpace(profileArn); arn != "" {
 		body["profileArn"] = arn
 	}
