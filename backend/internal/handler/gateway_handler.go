@@ -21,6 +21,7 @@ import (
 	pkgerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/geminicli"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/kiro"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
@@ -44,6 +45,7 @@ type GatewayHandler struct {
 	openAIGatewayService      *service.OpenAIGatewayService
 	geminiCompatService       *service.GeminiMessagesCompatService
 	antigravityGatewayService *service.AntigravityGatewayService
+	kiroGatewayService        *service.KiroGatewayService
 	userService               *service.UserService
 	billingCacheService       *service.BillingCacheService
 	usageService              *service.UsageService
@@ -71,6 +73,7 @@ func NewGatewayHandler(
 	openAIGatewayService *service.OpenAIGatewayService,
 	geminiCompatService *service.GeminiMessagesCompatService,
 	antigravityGatewayService *service.AntigravityGatewayService,
+	kiroGatewayService *service.KiroGatewayService,
 	userService *service.UserService,
 	concurrencyService *service.ConcurrencyService,
 	billingCacheService *service.BillingCacheService,
@@ -107,6 +110,7 @@ func NewGatewayHandler(
 		openAIGatewayService:      openAIGatewayService,
 		geminiCompatService:       geminiCompatService,
 		antigravityGatewayService: antigravityGatewayService,
+		kiroGatewayService:        kiroGatewayService,
 		userService:               userService,
 		billingCacheService:       billingCacheService,
 		usageService:              usageService,
@@ -1119,9 +1123,12 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			canCrossFamilyDispatch := compositeOrPoolDispatchActive(isPoolRequest, schedAPIKey)
 			// 记录 Forward 前已写入字节数，Forward 后若增加则说明 SSE 内容已发，禁止 failover
 			writerSizeBeforeForward := c.Writer.Size()
-			if account.Platform == service.PlatformAntigravity && account.Type != service.AccountTypeAPIKey {
+			switch {
+			case account.Platform == service.PlatformAntigravity && account.Type != service.AccountTypeAPIKey:
 				result, err = h.antigravityGatewayService.Forward(requestCtx, c, account, attemptBody, hasBoundSession)
-			} else if canCrossFamilyDispatch && account.Platform == service.PlatformGemini {
+			case account.Platform == service.PlatformKiro:
+				result, err = h.kiroGatewayService.ForwardUpstream(requestCtx, c, account, attemptBody)
+			case canCrossFamilyDispatch && account.Platform == service.PlatformGemini:
 				// Gemini 账号经 Gemini 兼容链转换（与非池 gemini 分支同一实现）；generic
 				// Forward 只能发往 Anthropic 协议上游，会把 Google 凭据发错主机。
 				if h.geminiCompatService == nil {
@@ -1129,7 +1136,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				} else {
 					result, err = h.geminiCompatService.Forward(requestCtx, c, account, attemptBody)
 				}
-			} else if canCrossFamilyDispatch && compositePoolAccountDelegatesToOpenAI(account) {
+			case canCrossFamilyDispatch && compositePoolAccountDelegatesToOpenAI(account):
 				// 纯 OpenAI 族账号（无 Anthropic 协议能力）在池激活或跨组切入 composite 时委派 OpenAI 网关的
 				// /v1/messages 兼容链：Anthropic → Responses/CC 协议转换、响应写回与
 				// failover 错误信封都由该链完成，错误信封已是 Anthropic 风格，不再二次包装。
@@ -1142,7 +1149,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				delegatedResult = openAIResult
 				result = adaptOpenAIForwardResultToForwardResult(openAIResult)
 				err = delegateErr
-			} else {
+			default:
 				result, err = h.gatewayService.Forward(requestCtx, c, account, attemptParsedReq)
 			}
 			nonStreamDrain.noteForward(account, result, err)
@@ -1822,6 +1829,8 @@ func defaultModelIDsForPlatform(platform string) []string {
 		return xai.DefaultModelIDs()
 	case service.PlatformOpenCodeGo:
 		return service.DefaultOpenCodeGoModelIDs()
+	case service.PlatformKiro:
+		return kiro.DefaultModels()
 	case service.PlatformTypeSafe:
 		return []string{"jev-latest"}
 	case service.PlatformOllamaCloud:
@@ -2591,6 +2600,21 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 	}
 	setOpsSelectedAccount(c, account.ID, account.Platform)
 
+	// 混合调度可能选中一个挂进 anthropic 分组的 kiro 账号——Kiro 上游没有
+	// 真正的 count_tokens 端点，不能像下面 ForwardCountTokens 那样当成
+	// 普通 Anthropic 账号转发（凭证/端点形状都不对），必须走和 KiroCountTokens
+	// 同一条本地估算路径。
+	if account.Platform == service.PlatformKiro {
+		estimated, estErr := service.EstimateKiroCountTokens(body)
+		if estErr != nil {
+			reqLog.Warn("gateway.kiro_count_tokens_local_estimate_failed", zap.Error(estErr))
+			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"input_tokens": estimated})
+		return
+	}
+
 	// 转发请求（不记录使用量）
 	if err := h.gatewayService.ForwardCountTokens(c.Request.Context(), c, account, parsedReq); err != nil {
 		reqLog.Error("gateway.count_tokens_forward_failed", zap.Int64("account_id", account.ID), zap.Error(err))
@@ -2599,6 +2623,40 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 		h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionHash)
 		return
 	}
+}
+
+// KiroCountTokens handles Anthropic-compatible POST /v1/messages/count_tokens
+// for Kiro groups locally. Kiro has no real count_tokens endpoint upstream,
+// and falling through to CountTokens above would try to forward to it as if
+// it were a real Anthropic account (wrong credentials/endpoint shape) — this
+// handler intentionally does not select an account or check billing, mirroring
+// OpenAIGatewayHandler.GrokCountTokens which solves the same problem for Grok.
+func (h *GatewayHandler) KiroCountTokens(c *gin.Context) {
+	reqLog := requestLogger(c, "handler.gateway.kiro_count_tokens")
+	body, err := readLenientJSONRequestBodyWithPrealloc(c.Request, h.cfg)
+	if err != nil {
+		if handleRequestBodyReadError(c, reqLog, err) {
+			return
+		}
+		status, message := requestBodyReadFailure(reqLog, c.Request, err)
+		h.errorResponse(c, status, "invalid_request_error", message)
+		return
+	}
+	if len(body) == 0 {
+		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Request body is empty")
+		return
+	}
+
+	estimated, err := service.EstimateKiroCountTokens(body)
+	if err != nil {
+		reqLog.Warn("kiro_count_tokens.local_estimate_failed", zap.Error(err))
+		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
+		return
+	}
+
+	setOpsRequestContext(c, "", false)
+	setOpsEndpointContext(c, "", int16(service.RequestTypeFromLegacy(false, false)))
+	c.JSON(http.StatusOK, gin.H{"input_tokens": estimated})
 }
 
 // InterceptType 表示请求拦截类型

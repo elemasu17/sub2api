@@ -273,6 +273,7 @@
               <div class="flex flex-wrap items-center gap-1">
                 <PlatformTypeBadge :platform="row.platform" :type="row.type"
                   :auth-mode="getOpenAIAuthMode(row)"
+                  :kiro-auth-method="row.platform === 'kiro' ? row.credentials?.auth_method : undefined"
                   :plan-type="getAccountPlanType(row)"
                   :privacy-mode="row.extra?.privacy_mode || row.parent_privacy_mode"
                   :subscription-expires-at="row.credentials?.subscription_expires_at || row.parent_subscription_expires_at" />
@@ -815,6 +816,7 @@ const accountSupportsBatchUsage = (account: Account) => {
   if (account.platform === 'antigravity') return account.type === 'oauth'
   if (account.platform === 'openai') return account.type === 'oauth'
   if (account.platform === 'grok') return account.type === 'oauth'
+  if (account.platform === 'kiro') return true
   return false
 }
 
@@ -1733,6 +1735,11 @@ function grok45ResponsesPlanIsHeavy(snapshot: Record<string, any> | undefined): 
 // from grok-4.5 Responses (or a carried 4.5 hint).
 function getAccountPlanType(row: any): string | undefined {
   if (!row) return undefined
+  if (row.platform === 'kiro') {
+    // 订阅名来自 getUsageLimits（KIRO FREE / KIRO PRO / KIRO PRO+），随用量窗口加载
+    const title = usageBatchByAccountId.value[String(row.id)]?.kiro_subscription_title
+    return title ? title.replace(/^KIRO\s+/i, 'Kiro ') : undefined
+  }
   if (row.platform === 'grok') {
     const extra = (row.extra || {}) as Record<string, any>
     const billing = extra.grok_billing_snapshot as Record<string, any> | undefined

@@ -292,7 +292,7 @@ func newCompositePoolPolicyTestRouter(t *testing.T, in poolPolicyRouterInput) (*
 
 	handlers := &handler.Handlers{
 		Gateway: handler.NewGatewayHandler(
-			genericGateway, openAIGateway, nil, nil, nil,
+			genericGateway, openAIGateway, nil, nil, nil, nil, // fork: kiroGatewayService
 			concurrencyService, billingCache, nil, nil, nil, nil, nil, nil,
 			cfg, nil,
 		),

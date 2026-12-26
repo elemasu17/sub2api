@@ -47,7 +47,7 @@ func poolMetricsWithLogs(t *testing.T, logs service.UsageLogRepository, permissi
 	}, 9)
 	require.NoError(t, err)
 	auth := middleware.NewAdminAuthMiddleware(nil, service.NewUserService(&scopedRouteUsers{}, nil, nil, nil), settings, nil)
-	usage := service.NewAccountUsageService(nil, logs, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	usage := service.NewAccountUsageService(nil, logs, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	h := adminhandler.NewAccountHandler(nil, nil, nil, nil, nil, nil, nil, usage, nil, nil, nil, nil, nil, nil)
 	router := gin.New()
 	RegisterAdminRoutes(router.Group("/api/v1"), &handler.Handlers{Admin: &handler.AdminHandlers{Account: h}},

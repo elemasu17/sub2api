@@ -1054,6 +1054,7 @@ export default {
         typesafe: 'TypeSafe / Jev',
         ollama_cloud: 'Ollama Cloud',
         composite: 'Composite',
+        kiro: 'Kiro',
       },
       deleteConfirm:
         "Are you sure you want to delete '{name}'? All associated API keys will no longer belong to any group.",

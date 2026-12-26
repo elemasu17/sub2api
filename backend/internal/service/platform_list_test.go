@@ -19,15 +19,17 @@ var (
 		PlatformCommandCode,
 		PlatformCline,
 		PlatformOllamaCloud,
+		PlatformKiro, // fork
 	}
-	legacySchedulerSnapshotPlatforms = []string{
+	// fork：kiro 不参与组合分组，组合分组的逐平台回退不含它；调度快照遍历在末尾追加。
+	legacyCompositeMatchingPlatforms = []string{
 		PlatformAnthropic, PlatformGemini, PlatformOpenAI, PlatformAntigravity, PlatformGrok,
 		PlatformKimi, PlatformZhipu, PlatformDeepseek, PlatformMiniMax, PlatformOpenCodeGo, PlatformTypeSafe,
 		PlatformCommandCode,
 		PlatformCline,
 		PlatformOllamaCloud,
 	}
-	legacyCompositeMatchingPlatforms = legacySchedulerSnapshotPlatforms
+	legacySchedulerSnapshotPlatforms = append(append([]string{}, legacyCompositeMatchingPlatforms...), PlatformKiro)
 	legacyMultiProtocolProviders     = []string{PlatformKimi, PlatformZhipu, PlatformDeepseek, PlatformMiniMax, PlatformOpenCodeGo, PlatformCommandCode, PlatformCline, PlatformOllamaCloud}
 	platformProbeValues              = append(append([]string{}, legacyAllPlatforms...), PlatformComposite, "", "moonshot", "Kimi", "openai ", "glm", "bogus")
 	platformProbeAccountTypes        = []string{AccountTypeAPIKey, AccountTypeOAuth, AccountTypeSetupToken, AccountTypeUpstream, ""}
@@ -77,7 +79,7 @@ func legacyIsHeaderOverrideEligible(platform, accountType string) bool {
 }
 
 func legacyIsConcreteRequestPlatform(platform string) bool {
-	for _, p := range legacyAllPlatforms {
+	for _, p := range legacyCompositeMatchingPlatforms {
 		if p == platform {
 			return true
 		}

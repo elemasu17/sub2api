@@ -458,7 +458,7 @@ func TestCompositeAmbiguousModelChatCompletionsForwardedViaOpenAIGatewayUpstream
 
 	handlers := &handler.Handlers{
 		Gateway: handler.NewGatewayHandler(
-			genericGateway, nil, nil, nil, nil,
+			genericGateway, nil, nil, nil, nil, nil, // fork: kiroGatewayService
 			concurrencyService, billingCache, nil, nil, nil, nil, nil, nil,
 			cfg, nil,
 		),

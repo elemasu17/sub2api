@@ -527,7 +527,8 @@ export default {
       deepseek: 'DeepSeek',
       minimax: 'MiniMax',
       opencode_go: 'OpenCode',
-      ollama_cloud: 'Ollama Cloud'
+      ollama_cloud: 'Ollama Cloud',
+      kiro: 'Kiro'
     },
     // 检查模式（监控条目的工作方式）
     checkMode: {

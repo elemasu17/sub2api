@@ -522,7 +522,8 @@ export default {
       deepseek: 'DeepSeek',
       minimax: 'MiniMax',
       opencode_go: 'OpenCode',
-      ollama_cloud: 'Ollama Cloud'
+      ollama_cloud: 'Ollama Cloud',
+      kiro: 'Kiro'
     },
     // Check modes (how a monitor performs its checks)
     checkMode: {

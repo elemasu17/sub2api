@@ -955,7 +955,7 @@ export interface UpdateGroupRequest {
 // ==================== Account & Proxy Types ====================
 
 /** 前端内置专属界面（图标、配色、表单等）的平台。 */
-export type KnownAccountPlatform = 'anthropic' | 'openai' | 'gemini' | 'antigravity' | 'grok' | 'kimi' | 'zhipu' | 'deepseek' | 'minimax' | 'opencode_go' | 'typesafe' | 'command_code' | 'cline' | 'ollama_cloud'
+export type KnownAccountPlatform = 'anthropic' | 'openai' | 'gemini' | 'antigravity' | 'grok' | 'kimi' | 'zhipu' | 'deepseek' | 'minimax' | 'opencode_go' | 'typesafe' | 'command_code' | 'cline' | 'ollama_cloud' | 'kiro'
 /**
  * 账号平台：内置平台，或后端平台清单中新登记的平台（任意字符串）。
  * `string & {}` 保留内置平台的字面量补全。
@@ -1561,6 +1561,13 @@ export interface AccountUsageInfo {
   grok_local_usage_7d?: WindowStats | null
   grok_local_usage_monthly?: WindowStats | null
   grok_billing?: GrokBillingSummary | null
+  /** Kiro credits 额度。used/limit 是**请求数**（AGENTIC_REQUEST），不是 token */
+  kiro_credits?: UsageProgress | null
+  /** 订阅档位，如 KIRO FREE / KIRO PRO+ */
+  kiro_subscription_title?: string
+  /** Overage 开关状态：ENABLED / DISABLED */
+  kiro_overage_status?: string
+  kiro_quota_resource?: string
   subscription_tier?: string
   subscription_tier_raw?: string
   ai_credits?: Array<{

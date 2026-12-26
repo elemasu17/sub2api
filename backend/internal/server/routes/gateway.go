@@ -75,6 +75,13 @@ func RegisterGatewayRoutes(
 	// 单目标与账号池统一走 dispatcher：池候选全属 OpenAI 兼容族进 OpenAI
 	// CountTokens，其余（跨族池 / 非兼容族单目标）落通用网关。
 	countTokensHandler := func(c *gin.Context) {
+		if getGroupPlatform(c) == service.PlatformKiro {
+			// Kiro 没有真实的 count_tokens 上游端点，落进通用网关会把请求当成
+			// Anthropic 账号转发，打到错的凭证/endpoint 形态上——与 Grok 走同一条
+			// 本地估算路子，见 KiroCountTokens 的文档。
+			h.Gateway.KiroCountTokens(c)
+			return
+		}
 		dispatchOpenAICompatibleCountTokens(c, h.OpenAIGateway.CountTokens, h.OpenAIGateway.GrokCountTokens, h.Gateway.CountTokens)
 	}
 	codexModelsHandler := func(c *gin.Context) {

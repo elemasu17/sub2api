@@ -476,6 +476,10 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 			}
 			setActualUpstreamEndpoint(c, EndpointAntigravityGenerateContent)
 			result, err = h.antigravityGatewayService.ForwardAsChatCompletions(attemptCtx, c, account, forwardBody, parsedReq)
+		} else if account.Platform == service.PlatformKiro {
+			// 混合调度挂进 anthropic 分组的 kiro 账号——不能落进下面的
+			// default 分支当普通 Anthropic 账号转发（凭证/协议都不对）。
+			result, err = h.kiroGatewayService.ForwardAsChatCompletions(attemptCtx, c, account, forwardBody)
 		} else if compositeOrPoolDispatchActive(isPoolRequest, schedAPIKey) && compositePoolAccountDelegatesChatCompletionsToOpenAI(account) {
 			// OpenAI 兼容族账号在池激活时委派 OpenAI 网关 CC 链：入站同族优先
 			//（零转换，adaptive 账号由该链直转供应商原生 CC 端点），响应写回与

@@ -307,6 +307,12 @@
           }
         ]
       }
+    },
+    {
+      "id": "kiro",
+      "display_name": "Kiro",
+      "gateway": "kiro",
+      "cn_provider": false
     }
   ],
   "composite_precedence": [

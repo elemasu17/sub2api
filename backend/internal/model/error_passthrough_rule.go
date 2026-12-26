@@ -46,6 +46,7 @@ const (
 	PlatformDeepseek    = domain.PlatformDeepseek
 	PlatformMiniMax     = domain.PlatformMiniMax
 	PlatformOpenCodeGo  = domain.PlatformOpenCodeGo
+	PlatformKiro        = domain.PlatformKiro
 	PlatformTypeSafe    = domain.PlatformTypeSafe
 	PlatformOllamaCloud = domain.PlatformOllamaCloud
 )

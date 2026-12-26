@@ -15,6 +15,7 @@ var (
 		PlatformCommandCode,
 		PlatformCline,
 		PlatformOllamaCloud,
+		PlatformKiro, // fork
 	}
 	legacyCompositePrecedence = []string{
 		PlatformAnthropic, PlatformGemini, PlatformOpenAI, PlatformAntigravity, PlatformGrok,
@@ -35,6 +36,7 @@ var (
 		PlatformAntigravity: "anthropic", PlatformGrok: "xai", PlatformKimi: "moonshot",
 		PlatformZhipu: "zhipu", PlatformDeepseek: "deepseek", PlatformMiniMax: "minimax",
 		PlatformOpenCodeGo: "opencode-go", PlatformTypeSafe: "typesafe", PlatformCommandCode: "", PlatformCline: "", PlatformOllamaCloud: "",
+		PlatformKiro: "", // fork
 	}
 )
 
@@ -68,6 +70,19 @@ func TestPlatformListPredicates(t *testing.T) {
 		require.False(t, IsGroupPlatform(invalid), invalid)
 		require.False(t, UsesOpenAIGateway(invalid), invalid)
 	}
+}
+
+// fork：kiro 已登记为具体平台，但不参与组合分组。
+func TestKiroIsConcreteButNotCompositeMember(t *testing.T) {
+	require.True(t, IsConcretePlatform(PlatformKiro))
+	require.True(t, IsGroupPlatform(PlatformKiro))
+	require.False(t, IsCompositeMemberPlatform(PlatformKiro))
+	require.False(t, UsesOpenAIGateway(PlatformKiro))
+	require.NotContains(t, CompositePrecedencePlatformIDs(), PlatformKiro)
+	for _, platform := range legacyCompositePrecedence {
+		require.True(t, IsCompositeMemberPlatform(platform), platform)
+	}
+	require.False(t, IsCompositeMemberPlatform(PlatformComposite))
 }
 
 func TestPlatformsReturnsCopy(t *testing.T) {

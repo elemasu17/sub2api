@@ -309,6 +309,146 @@ class DeploymentTests(unittest.TestCase):
                 self.old, {'migration_fingerprint': '1' * 64}, target, True, deploy.IMAGE_8K_BEFORE
             )
 
+    def test_known_additive_kiro_meters_transition_is_directional(self):
+        previous = {'migration_fingerprint': deploy.KIRO_METERS_PREVIOUS}
+        target = {'migration_fingerprint': deploy.KIRO_METERS_TARGET}
+        for before in (deploy.KIRO_METERS_BEFORE, deploy.KIRO_METERS_AFTER):
+            self.assertEqual(
+                deploy._validate_recovery_preconditions(self.old, previous, target, True, before),
+                deploy.KIRO_METERS_AFTER,
+            )
+        # Reverse direction, unknown DB state and the older image_8k state are all refused.
+        with self.assertRaisesRegex(RuntimeError, 'migration fingerprint changed'):
+            deploy._validate_recovery_preconditions(self.old, target, previous, True, deploy.KIRO_METERS_AFTER)
+        with self.assertRaisesRegex(RuntimeError, 'migration fingerprint changed'):
+            deploy._validate_recovery_preconditions(self.old, previous, target, True, 'unexpected-state')
+        with self.assertRaisesRegex(RuntimeError, 'migration fingerprint changed'):
+            deploy._validate_recovery_preconditions(self.old, previous, target, True, deploy.IMAGE_8K_BEFORE)
+        self.assertFalse(deploy._image_8k_transition(deploy.KIRO_METERS_PREVIOUS, deploy.KIRO_METERS_TARGET,
+                                                     deploy.KIRO_METERS_BEFORE))
+
+    def _kiro_stage(self):
+        stage = self.releases / '.staged-input'
+        self._write_release(stage, '1.0.2')
+        manifest = json.loads((stage / 'manifest.json').read_text())
+        manifest['migration_fingerprint'] = deploy.KIRO_METERS_TARGET
+        (stage / 'manifest.json').write_text(json.dumps(manifest))
+        old_manifest = json.loads((self.old / 'manifest.json').read_text())
+        old_manifest['migration_fingerprint'] = deploy.KIRO_METERS_PREVIOUS
+        (self.old / 'manifest.json').write_text(json.dumps(old_manifest))
+        return stage
+
+    def _run_kiro_deployment(self, signatures, health_results, approval_ok=True):
+        stage = self._kiro_stage()
+        backup_output = self._backup_output()
+        calls = []
+
+        def command(command):
+            calls.append(command)
+            if command[0] == '/usr/local/sbin/sub2api-backup':
+                return backup_output
+            return b''
+
+        def approval(root, transition, sha256, before, previous_commit):
+            self.assertEqual(transition['approval'], 'kiro-meters-approval.json')
+            self.assertEqual((sha256, before, previous_commit), (self.args.sha256, deploy.KIRO_METERS_BEFORE, 'commit-1.0.0'))
+            if not approval_ok:
+                raise RuntimeError('missing matching kiro_usage_meters rehearsal approval; refusing to stop')
+
+        with patch.object(deploy, 'prepare_release', return_value=(stage, deploy.verify_installed_release(stage, self.releases), False)), \
+             patch.object(deploy, 'run', side_effect=command), \
+             patch.object(deploy.subprocess, 'run', return_value=SimpleNamespace(returncode=0)), \
+             patch.object(deploy, '_require_rehearsal_approval', side_effect=approval), \
+             patch.object(deploy, 'migration_signature', side_effect=list(signatures)), \
+             patch.object(deploy, 'health', side_effect=list(health_results)):
+            deploy.deploy(self.args)
+        return calls
+
+    def test_kiro_meters_release_completes_with_expected_signature(self):
+        B, A = deploy.KIRO_METERS_BEFORE, deploy.KIRO_METERS_AFTER
+        self._run_kiro_deployment([B, B, A], [True, True, True])
+        record = json.loads((self.root / 'last-deployment.json').read_text())
+        self.assertEqual(record['phase'], 'completed')
+        self.assertEqual(record['migration_signature_after'], A)
+        self.assertEqual((self.root / 'current').resolve(), (self.releases / '1.0.2').resolve())
+
+    def test_kiro_meters_release_requires_approval_before_stop(self):
+        B = deploy.KIRO_METERS_BEFORE
+        with self.assertRaisesRegex(RuntimeError, 'kiro_usage_meters rehearsal approval'):
+            self._run_kiro_deployment([B], [], approval_ok=False)
+        self.assertEqual((self.root / 'current').resolve(), self.old.resolve())
+        self.assertFalse((self.root / 'last-deployment.json').exists())
+
+    def test_kiro_meters_unknown_signature_refuses_automatic_rollback(self):
+        # The DB ended in a state that is neither before nor the reviewed after:
+        # stop the new release and leave the scene for manual recovery.
+        B = deploy.KIRO_METERS_BEFORE
+        with self.assertRaisesRegex(RuntimeError, 'recovery did not complete'):
+            self._run_kiro_deployment([B, B, 'other', 'other'], [True, True, True])
+        record = json.loads((self.root / 'last-deployment.json').read_text())
+        self.assertEqual(record['phase'], 'failed_stopped')
+        self.assertFalse(record['auto_rollback'])
+        self.assertIn('automatic code rollback is forbidden', record['rollback_reason'])
+
+    def test_kiro_meters_health_failure_rolls_back_after_migration(self):
+        B, A = deploy.KIRO_METERS_BEFORE, deploy.KIRO_METERS_AFTER
+        with self.assertRaisesRegex(RuntimeError, 'automatically rolled back'):
+            self._run_kiro_deployment([B, B, A], [False, True, True, True])
+        record = json.loads((self.root / 'last-deployment.json').read_text())
+        self.assertEqual(record['phase'], 'rolled_back')
+        self.assertEqual(record['rollback_reason'],
+                         'verified additive kiro_usage_meters migration is compatible with previous release')
+        self.assertEqual((self.root / 'current').resolve(), self.old.resolve())
+
+    def test_kiro_meters_explicit_rollback(self):
+        self._kiro_stage()
+        self._write_release(self.new, '1.0.1')
+        manifest = json.loads((self.new / 'manifest.json').read_text())
+        manifest['migration_fingerprint'] = deploy.KIRO_METERS_TARGET
+        (self.new / 'manifest.json').write_text(json.dumps(manifest))
+        record = {
+            'attempt': 1, 'version': '1.0.1', 'target_release': str(self.new), 'previous_release': str(self.old),
+            'migration_signature_before': deploy.KIRO_METERS_BEFORE,
+            'migration_signature_after': deploy.KIRO_METERS_AFTER,
+            'migration_fingerprint': deploy.KIRO_METERS_TARGET,
+            'previous_migration_fingerprint': deploy.KIRO_METERS_PREVIOUS,
+            'phase': 'completed', 'backup': '/protected/b.gpg', 'backup_info': {'path': '/protected/b.gpg'},
+        }
+        (self.root / 'last-deployment.json').write_text(json.dumps(record))
+        (self.root / 'current').unlink()
+        (self.root / 'current').symlink_to(self.new)
+        args = SimpleNamespace(root=str(self.root), database='example', service='example.service', health_url='http://localhost')
+        with patch.object(deploy, 'migration_signature', return_value=deploy.KIRO_METERS_AFTER), \
+             patch.object(deploy.subprocess, 'run', return_value=SimpleNamespace(returncode=0)), \
+             patch.object(deploy, 'run', return_value=b''), \
+             patch.object(deploy, 'health', return_value=True):
+            deploy.rollback(args)
+        saved = json.loads((self.root / 'last-deployment.json').read_text())
+        self.assertEqual(saved['phase'], 'rollback_completed')
+        self.assertEqual((self.root / 'current').resolve(), self.old.resolve())
+
+    def test_rehearsal_approval_file_must_match_exactly(self):
+        transition = deploy.ADDITIVE_TRANSITIONS[1]
+        ops = self.root / 'ops'
+        ops.mkdir()
+        approval = ops / transition['approval']
+        with self.assertRaisesRegex(RuntimeError, 'kiro_usage_meters rehearsal approval'):
+            deploy._require_rehearsal_approval(self.root, transition, 'a' * 64, 'b', 'c')
+        approval.write_text('not json')
+        approval.chmod(0o600)
+        with self.assertRaisesRegex(RuntimeError, 'rehearsal approval'):
+            deploy._require_rehearsal_approval(self.root, transition, 'a' * 64, 'b', 'c')
+        approval.write_text(json.dumps({'sha256': 'a' * 64, 'before': 'b', 'previous_commit': 'c'}))
+        approval.chmod(0o600)
+        # Test files are not owned by root, so even a matching file is refused here.
+        if __import__('os').getuid() != 0:
+            with self.assertRaisesRegex(RuntimeError, 'rehearsal approval'):
+                deploy._require_rehearsal_approval(self.root, transition, 'a' * 64, 'b', 'c')
+            with patch.object(Path, 'stat', return_value=SimpleNamespace(st_uid=0, st_mode=0o100600)):
+                deploy._require_rehearsal_approval(self.root, transition, 'a' * 64, 'b', 'c')
+                with self.assertRaisesRegex(RuntimeError, 'rehearsal approval'):
+                    deploy._require_rehearsal_approval(self.root, transition, 'a' * 64, 'other', 'c')
+
     def test_migration_fingerprint_change_is_rejected_before_stop(self):
         stage = self.releases / '.staged-input'
         self._write_release(stage, '1.0.2')

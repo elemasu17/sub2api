@@ -425,6 +425,40 @@
       </div>
     </template>
 
+    <!-- Kiro accounts: credits quota from getUsageLimits (all auth methods, not just OAuth) -->
+    <template v-else-if="account.platform === 'kiro'">
+      <!-- Loading state -->
+      <div v-if="loading" class="space-y-1.5">
+        <div class="flex items-center gap-1">
+          <div class="h-3 w-[32px] animate-pulse rounded bg-gray-200 dark:bg-gray-700"></div>
+          <div class="h-1.5 w-8 animate-pulse rounded-full bg-gray-200 dark:bg-gray-700"></div>
+          <div class="h-3 w-[32px] animate-pulse rounded bg-gray-200 dark:bg-gray-700"></div>
+        </div>
+      </div>
+
+      <!-- Error state -->
+      <div v-else-if="error" class="text-xs text-red-500">
+        {{ error }}
+      </div>
+
+      <!-- Usage data: kiro_credits.used_requests/limit_requests — 按请求数计，不是 token -->
+      <div v-else-if="usageInfo?.kiro_credits" class="space-y-1">
+        <UsageProgressBar
+          :label="kiroQuotaLabel"
+          :utilization="usageInfo.kiro_credits.utilization"
+          :resets-at="usageInfo.kiro_credits.resets_at"
+          color="amber"
+        />
+        <div v-if="kiroQuotaText" class="text-[10px] text-gray-500 dark:text-gray-400" data-testid="kiro-quota-text">
+          {{ kiroQuotaText }}
+        </div>
+        <div v-if="kiroOverageDisabled" class="text-[10px] text-amber-600 dark:text-amber-400">
+          ⚠ {{ t('admin.accounts.usageWindow.kiroOverageDisabled') }}
+        </div>
+      </div>
+      <div v-else class="text-xs text-gray-400">-</div>
+    </template>
+
     <!-- Grok OAuth accounts: passive xAI quota headers + local Sub2API usage -->
     <template v-else-if="account.platform === 'grok' && account.type === 'oauth'">
       <div v-if="loading" class="space-y-1.5">
@@ -882,6 +916,10 @@ const showUsageWindows = computed(() => {
   // Gemini: we can always compute local usage windows from DB logs (simulated quotas).
   // 第三方上游 API Key 没有模拟配额，按普通 Key 账号展示今日统计与额度进度条。
   if (props.account.platform === 'gemini') return !isGeminiThirdPartyApiKey.value
+  // Kiro: credits quota applies regardless of auth_method (social/builder_id/idc/api_key
+  // all map to account.type values other than a fixed 'oauth', so the generic fallback
+  // below would miss api_key accounts).
+  if (props.account.platform === 'kiro') return true
   // Ollama Cloud（apikey）：不进本根分支——由下方 apikey 根分支渲染
   // OllamaCloudUsageCell（数据随账号 payload 下发 + 专用刷新端点，还带
   // today-stats 行）。eligibility 由后端下发的 ollama_cloud_usage.eligible 决定。
@@ -900,6 +938,9 @@ const shouldFetchUsage = computed(() => {
   }
   if (props.account.platform === 'gemini') {
     return !isGeminiThirdPartyApiKey.value && !isGeminiVertex.value
+  }
+  if (props.account.platform === 'kiro') {
+    return true
   }
   if (props.account.platform === 'antigravity') {
     return props.account.type === 'oauth'
@@ -1098,6 +1139,28 @@ const aiCreditsDisplay = computed(() => {
   if (total <= 0) return null
   return total.toFixed(0)
 })
+
+// Kiro 订阅档位（KIRO FREE / KIRO PRO+ ...），后端已是可直接展示的成品字符串。
+const kiroIsCredit = computed(() => (usageInfo.value?.kiro_quota_resource || '').toUpperCase() === 'CREDIT')
+const kiroQuotaLabel = computed(() =>
+  kiroIsCredit.value ? t('admin.accounts.usageWindow.kiroCreditUnit') : t('admin.accounts.usageWindow.kiroCredits')
+)
+// 已用 / 总额与剩余量：只看百分比无法判断还能用多少
+const kiroQuotaText = computed(() => {
+  const q = usageInfo.value?.kiro_credits
+  if (!q || !q.limit_requests) return ''
+  const used = q.used_requests ?? 0
+  const remaining = Math.max(q.limit_requests - used, 0)
+  const fmt = (n: number) => n.toLocaleString()
+  return t('admin.accounts.usageWindow.kiroQuotaDetail', {
+    used: fmt(used),
+    limit: fmt(q.limit_requests),
+    remaining: fmt(remaining)
+  })
+})
+
+// Kiro overage 关闭：额度用尽后不会自动超额，账号会直接不可调度——需要一个显眼提示。
+const kiroOverageDisabled = computed(() => usageInfo.value?.kiro_overage_status === 'DISABLED')
 
 // Antigravity 账户类型（从 load_code_assist 响应中提取）
 const antigravityTier = computed(() => {
