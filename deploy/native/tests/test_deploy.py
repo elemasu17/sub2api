@@ -309,6 +309,12 @@ class DeploymentTests(unittest.TestCase):
                 self.old, {'migration_fingerprint': '1' * 64}, target, True, deploy.IMAGE_8K_BEFORE
             )
 
+    def test_kiro_meters_transition_chains_from_image_8k(self):
+        # The Kiro release starts exactly where the 8K release left code and database.
+        self.assertEqual(deploy.KIRO_METERS_PREVIOUS, deploy.IMAGE_8K_TARGET)
+        self.assertEqual(deploy.KIRO_METERS_BEFORE, deploy.IMAGE_8K_AFTER)
+        self.assertNotIn(deploy.KIRO_METERS_AFTER, (deploy.IMAGE_8K_BEFORE, deploy.IMAGE_8K_AFTER))
+
     def test_known_additive_kiro_meters_transition_is_directional(self):
         previous = {'migration_fingerprint': deploy.KIRO_METERS_PREVIOUS}
         target = {'migration_fingerprint': deploy.KIRO_METERS_TARGET}

@@ -431,12 +431,15 @@ IMAGE_8K_AFTER = 'fadb3a7979c578abfc0f3e43823d6250155a7ffa660dc3ad984b8daaaf04ed
 
 # Reviewed additive change: only 259_kiro_usage_meters.sql (a new standalone
 # table and its two indexes; no existing table is touched). 0.2.32-aibj.36 ->
-# the Kiro self-use release. BEFORE/AFTER were computed on a restored copy of
-# the production database (314 and 315 applied migrations).
+# the Kiro self-use release. The signature depends on the database collation:
+# production (Ubuntu glibc en_US.UTF-8) ignores '_' when ordering filenames, so
+# BEFORE is the state image_price_8k left behind (IMAGE_8K_AFTER, read back on
+# both nodes on 2026-12-26) and AFTER appends the 259 row to that order. A
+# byte-order (C/musl) database gives different values and is refused.
 KIRO_METERS_PREVIOUS = IMAGE_8K_TARGET
 KIRO_METERS_TARGET = '8d0248d7fb40e9c00d02943d04f78f376a512e84a0e38c4f03579efebe21b84c'
-KIRO_METERS_BEFORE = 'd3d37d20e573978180f6d69e5caabfd625d6c0a2dae9a283e7fa210500e51017'
-KIRO_METERS_AFTER = '70d352923dcd20912b96643d31f684323831d405b3d3429ce1ba67237906c864'
+KIRO_METERS_BEFORE = IMAGE_8K_AFTER
+KIRO_METERS_AFTER = 'a4f29588b663222c8eed0e4d894c80e3f0cf0f593e0f221047215a6f65f3e9a3'
 
 # Each entry permits exactly one directional transition and requires its own
 # root-only approval file under /opt/sub2api/ops.
