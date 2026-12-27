@@ -1957,12 +1957,31 @@ func (h *GatewayHandler) Usage(c *gin.Context) {
 	// 判断模式: key 有总额度或速率限制 → quota_limited，否则 → unrestricted
 	isQuotaLimited := apiKey.Quota > 0 || apiKey.HasRateLimits()
 
+	// The desktop helper shows which account the key belongs to.
+	if apiKey.User != nil {
+		if masked := service.CodexMaskedEmail(apiKey.User.Email); masked != "" {
+			c.Set(usageEmailKey, masked)
+		}
+	}
+
 	if isQuotaLimited {
 		h.usageQuotaLimited(c, ctx, apiKey, usageData, dailyUsage, modelStats)
 		return
 	}
 
 	h.usageUnrestricted(c, ctx, apiKey, subject, usageData, dailyUsage, modelStats)
+}
+
+const usageEmailKey = "usage_email_masked"
+
+// withUsageEmail adds the masked account email that Usage stored, if any.
+func withUsageEmail(c *gin.Context, resp gin.H) gin.H {
+	if v, ok := c.Get(usageEmailKey); ok {
+		if s, ok := v.(string); ok && s != "" {
+			resp["email_masked"] = s
+		}
+	}
+	return resp
 }
 
 // parseUsageDateRange 解析 start_date / end_date query params，默认返回近 30 天范围
@@ -2122,7 +2141,7 @@ func (h *GatewayHandler) usageQuotaLimited(c *gin.Context, ctx context.Context, 
 		resp["model_stats"] = modelStats
 	}
 
-	c.JSON(http.StatusOK, resp)
+	c.JSON(http.StatusOK, withUsageEmail(c, resp))
 }
 
 // usageUnrestricted 处理 unrestricted 模式的响应（向后兼容）
@@ -2162,7 +2181,7 @@ func (h *GatewayHandler) usageUnrestricted(c *gin.Context, ctx context.Context, 
 		if modelStats != nil {
 			resp["model_stats"] = modelStats
 		}
-		c.JSON(http.StatusOK, resp)
+		c.JSON(http.StatusOK, withUsageEmail(c, resp))
 		return
 	}
 
@@ -2190,7 +2209,7 @@ func (h *GatewayHandler) usageUnrestricted(c *gin.Context, ctx context.Context, 
 	if modelStats != nil {
 		resp["model_stats"] = modelStats
 	}
-	c.JSON(http.StatusOK, resp)
+	c.JSON(http.StatusOK, withUsageEmail(c, resp))
 }
 
 // calculateSubscriptionRemaining 计算订阅剩余可用额度

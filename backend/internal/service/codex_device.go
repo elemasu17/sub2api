@@ -39,6 +39,8 @@ type CodexDeviceResult struct {
 	Status  string `json:"status"`
 	APIKey  string `json:"api_key,omitempty"`
 	GroupID int64  `json:"group_id,omitempty"`
+	// EmailMasked tells the helper which account approved it, e.g. al***@qq.com.
+	EmailMasked string `json:"email_masked,omitempty"`
 }
 
 type CodexDeviceService struct {
@@ -264,7 +266,7 @@ func (s *CodexDeviceService) Exchange(ctx context.Context, code string, ack bool
 	if err != nil {
 		return CodexDeviceResult{}, err
 	}
-	result := CodexDeviceResult{Status: "approved", APIKey: key, GroupID: g.group}
+	result := CodexDeviceResult{Status: "approved", APIKey: key, GroupID: g.group, EmailMasked: CodexMaskedEmail(u.Email)}
 	if ack {
 		_, err = tx.Client().ExecContext(ctx, `UPDATE api_keys SET expires_at=NULL,updated_at=now() WHERE id=$1`, g.key.Int64)
 		if err != nil {

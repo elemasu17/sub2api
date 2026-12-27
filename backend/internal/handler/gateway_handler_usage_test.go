@@ -49,3 +49,17 @@ func TestUsageUnrestrictedIncludesWeeklyWindowStart(t *testing.T) {
 	require.NotNil(t, response.Subscription.WeeklyWindowStart)
 	require.True(t, weeklyWindowStart.Equal(*response.Subscription.WeeklyWindowStart))
 }
+
+func TestUsageIncludesMaskedEmail(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodGet, "/v1/usage", nil)
+	c.Set(usageEmailKey, service.CodexMaskedEmail("alice@qq.com"))
+	(&GatewayHandler{}).usageQuotaLimited(c, context.Background(), &service.APIKey{Quota: 5, Status: service.StatusAPIKeyActive}, nil, nil, nil)
+	require.Equal(t, http.StatusOK, recorder.Code)
+	var response map[string]any
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
+	require.Equal(t, "al***@qq.com", response["email_masked"])
+	require.NotContains(t, recorder.Body.String(), "alice@")
+}
