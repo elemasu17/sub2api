@@ -41,6 +41,30 @@ class BackupTests(unittest.TestCase):
             self.assertIn(['docker', 'start', 'sub2api'], calls)
             self.assertEqual(list(Path(directory).iterdir()), [])
 
+    def test_prune_keeps_newest_archives_and_ignores_other_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stamps = ['20261220T040000000001Z-daily', '20261227T033751951791Z-before-release',
+                      '20261221T040000000001Z-daily', '20261226T090401510695Z-before-release',
+                      '20261222T040000000001Z-daily']
+            for stamp in stamps:
+                (root / f'sub2api-{stamp}.tar.gz.gpg').write_bytes(b'x')
+                (root / f'sub2api-{stamp}.tar.gz.gpg.sha256').write_text('x\n')
+            (root / 'notes.txt').write_text('keep me')
+            (root / 'sub2api-20261201T000000000000Z-daily.tar.gz.gpg.partial').write_bytes(b'x')
+            (root / 'sub2api-20261202T000000000000Z-daily.tar.gz.gpg').symlink_to(root / 'notes.txt')
+            removed = backup.prune(root, 3)
+            self.assertEqual(sorted(removed), ['sub2api-20261220T040000000001Z-daily.tar.gz.gpg',
+                                               'sub2api-20261221T040000000001Z-daily.tar.gz.gpg'])
+            left = sorted(p.name for p in root.iterdir())
+            self.assertEqual(left, sorted([
+                'notes.txt', 'sub2api-20261201T000000000000Z-daily.tar.gz.gpg.partial',
+                'sub2api-20261202T000000000000Z-daily.tar.gz.gpg',
+                *[f'sub2api-{s}.tar.gz.gpg{ext}' for s in stamps[1:2] + stamps[3:]
+                  for ext in ('', '.sha256')]]))
+            with self.assertRaises(ValueError):
+                backup.prune(root, 0)
+
     def test_unsafe_archive_is_rejected_before_extraction(self):
         with tempfile.TemporaryDirectory() as directory:
             archive_path = Path(directory) / 'bad.tar.gz'

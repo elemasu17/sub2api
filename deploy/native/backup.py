@@ -163,17 +163,48 @@ def snapshot(config, *, quiesce, label):
             shutil.rmtree(stage)
 
 
+ARCHIVE_NAME = re.compile(r'sub2api-\d{8}T\d{6}\d{6}Z-[a-z0-9][a-z0-9_-]{0,48}\.tar\.gz\.gpg')
+
+
+def prune(backup_dir, keep):
+    """Keep the newest `keep` archives this tool wrote; return the removed names.
+
+    Only regular files matching the archive name pattern are considered, and
+    their timestamp in the name decides the order. Anything else in the
+    directory (other tools' files, symlinks, partial uploads) is left alone.
+    """
+    if keep < 1:
+        raise ValueError('keep must be at least 1')
+    directory = Path(backup_dir)
+    archives = sorted(
+        (p for p in directory.iterdir()
+         if ARCHIVE_NAME.fullmatch(p.name) and p.is_file() and not p.is_symlink()),
+        key=lambda p: p.name.split('-', 2)[1], reverse=True)
+    removed = []
+    for path in archives[keep:]:
+        path.unlink()
+        checksum = path.with_name(path.name + '.sha256')
+        if checksum.is_file() and not checksum.is_symlink():
+            checksum.unlink()
+        removed.append(path.name)
+    return removed
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', default='/etc/sub2api/backup/config.json')
     parser.add_argument('--quiesce', action='store_true', help='stop application while snapshotting')
     parser.add_argument('--label', default='daily')
+    parser.add_argument('--keep', type=int, help='after a successful backup, keep only this many newest archives')
     args = parser.parse_args()
     os.umask(0o077)
     config = json.loads(Path(args.config).read_text())
     with open(config.get('lock_file', '/run/lock/sub2api-backup.lock'), 'w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         print(snapshot(config, quiesce=args.quiesce, label=args.label))
+        if args.keep is not None:
+            for name in prune(config['backup_dir'], args.keep):
+                print('pruned ' + name)
 
 
 if __name__ == '__main__':
