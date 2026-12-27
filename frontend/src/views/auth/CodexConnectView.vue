@@ -1,7 +1,7 @@
 <template>
   <AuthLayout>
     <section class="space-y-5" aria-labelledby="device-title">
-      <h1 id="device-title" class="text-xl font-semibold text-gray-900 dark:text-white">{{ t('codexConnect.title') }}</h1>
+      <h1 id="device-title" class="text-xl font-semibold text-gray-900 dark:text-white">{{ t(group === 18 ? 'codexConnect.claudeTitle' : 'codexConnect.title') }}</h1>
       <p v-if="approved" role="status">{{ t('codexConnect.done') }}</p>
       <p v-else-if="!code" role="alert">{{ t('codexConnect.invalid') }}</p>
       <template v-else>

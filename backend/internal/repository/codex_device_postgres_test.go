@@ -39,7 +39,7 @@ type codexTestGroup struct {
 func (g *codexTestGroup) GetByIDLite(_ context.Context, id int64) (*service.Group, error) {
 	name := g.name
 	if name == "" {
-		name = map[int64]string{9: "特惠010", 11: "稳定015", 12: "稳定020"}[id]
+		name = map[int64]string{9: "特惠010", 11: "稳定015", 12: "稳定020", 18: "正价Kiro-Claude"}[id]
 	}
 	return &service.Group{ID: id, Name: name, Platform: g.platform, Status: g.status, IsExclusive: g.exclusive}, nil
 }
@@ -73,6 +73,17 @@ func TestCodexDevicePostgresLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	_, err = db.Exec(string(migration))
 	require.NoError(t, err)
+	_, err = db.Exec("INSERT INTO codex_device_sessions(device_hash,user_code_hash,expires_at,group_id) VALUES ('pre-claude','pre-claude',now(),18)")
+	require.Error(t, err, "group 18 is rejected before migration 260")
+	migration, err = os.ReadFile("../../migrations/260_codex_device_claude_group.sql")
+	require.NoError(t, err)
+	_, err = db.Exec(string(migration))
+	require.NoError(t, err)
+	var checks int
+	require.NoError(t, db.QueryRow(`SELECT count(*) FROM pg_constraint WHERE conname IN
+		('codex_device_sessions_group_id_check','codex_local_authorizations_group_id_check')
+		AND connamespace = current_schema()::regnamespace`).Scan(&checks))
+	require.Equal(t, 2, checks)
 	user, group := &codexTestUser{}, &codexTestGroup{platform: "openai", status: "active"}
 	s := service.CodexDeviceService{DB: client, Keys: service.NewAPIKeyService(NewAPIKeyRepository(client, db), user, group, nil, nil, nil, &config.Config{})}
 	begin := func() service.CodexDeviceStart {
@@ -157,13 +168,20 @@ func TestCodexDevicePostgresLifecycle(t *testing.T) {
 	require.NoError(t, db.QueryRow("SELECT count(*) FROM api_keys WHERE deleted_at IS NULL").Scan(&count))
 	require.Equal(t, 1, count)
 
-	for _, id := range []int64{12, 11, 9} {
+	for _, id := range []int64{12, 11, 9, 18} {
 		choice, err := s.Start(ctx, id)
 		require.NoError(t, err)
 		require.Equal(t, 409, infraerrors.Code(s.Approve(ctx, choice.UserCode, 1, 13)))
-		group.platform = "anthropic"
-		require.Equal(t, 403, infraerrors.Code(s.Approve(ctx, choice.UserCode, 1, id)))
-		group.platform = "openai"
+		// Codex groups run on OpenAI accounts; the Claude group 18 on Kiro.
+		platform, wrong := "openai", "kiro"
+		if id == 18 {
+			platform, wrong = "kiro", "openai"
+		}
+		for _, bad := range []string{"anthropic", wrong} {
+			group.platform = bad
+			require.Equal(t, 403, infraerrors.Code(s.Approve(ctx, choice.UserCode, 1, id)))
+		}
+		group.platform = platform
 		require.NoError(t, s.Approve(ctx, choice.UserCode, 1, id))
 		require.NoError(t, s.Approve(ctx, choice.UserCode, 1, id))
 		other := int64(11)
@@ -179,8 +197,10 @@ func TestCodexDevicePostgresLifecycle(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, id, key.GroupID)
 		var stored int64
-		require.NoError(t, db.QueryRow("SELECT group_id FROM api_keys WHERE key=$1", key.APIKey).Scan(&stored))
+		var keyName string
+		require.NoError(t, db.QueryRow("SELECT group_id, name FROM api_keys WHERE key=$1", key.APIKey).Scan(&stored, &keyName))
 		require.Equal(t, id, stored)
+		require.Equal(t, map[bool]string{true: "Claude Desktop", false: "Codex Desktop"}[id == 18], keyName)
 		group.exclusive = true
 		_, err = s.Exchange(ctx, choice.DeviceCode, true)
 		require.Equal(t, 403, infraerrors.Code(err))
@@ -188,6 +208,7 @@ func TestCodexDevicePostgresLifecycle(t *testing.T) {
 		_, err = s.Exchange(ctx, choice.DeviceCode, true)
 		require.NoError(t, err)
 	}
+	group.platform = "openai"
 
 	_, err = s.Start(ctx, 13)
 	require.Equal(t, 400, infraerrors.Code(err))
@@ -274,5 +295,32 @@ func TestCodexDevicePostgresLifecycle(t *testing.T) {
 		require.NoError(t, err)
 		_, err = s.ApproveLocal(ctx, expired.UserCode, 1, 12)
 		require.Error(t, err)
+	})
+	t.Run("local browser code for the Claude group", func(t *testing.T) {
+		verifier := strings.Repeat("C", 43)
+		digest := sha256.Sum256([]byte(verifier))
+		req := service.CodexLocalRequest{
+			GroupID: 18, RedirectURI: "http://127.0.0.1:41888/codex/callback",
+			State: strings.Repeat("C", 42) + "A", Method: "S256", Challenge: base64.RawURLEncoding.EncodeToString(digest[:]),
+		}
+		grant, err := s.StartLocal(ctx, req)
+		require.NoError(t, err)
+		require.NoError(t, service.ValidateCodexMailSession(ctx, client, grant.UserCode, binding))
+		_, err = s.ApproveLocal(ctx, grant.UserCode, 1, 12)
+		require.Error(t, err)
+		_, err = s.ApproveLocal(ctx, grant.UserCode, 1, 18)
+		require.Error(t, err, "group 18 must run on Kiro accounts")
+		group.platform = "kiro"
+		defer func() { group.platform = "openai" }()
+		callback, err := s.ApproveLocal(ctx, grant.UserCode, 1, 18)
+		require.NoError(t, err)
+		u, err := url.Parse(callback)
+		require.NoError(t, err)
+		r, err := s.ExchangeLocal(ctx, service.CodexLocalExchangeRequest{Code: u.Query().Get("code"), Verifier: verifier, RedirectURI: req.RedirectURI})
+		require.NoError(t, err)
+		require.EqualValues(t, 18, r.GroupID)
+		key, err := s.Exchange(ctx, r.DeviceCode, false)
+		require.NoError(t, err)
+		require.EqualValues(t, 18, key.GroupID)
 	})
 }

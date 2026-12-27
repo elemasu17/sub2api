@@ -5,6 +5,8 @@ export default {
   stable020: '稳定020（推荐分组）',
   stable015: '稳定015（均衡分组）',
   discount010: '特惠010（可能会断货）',
+  claudeTitle: '连接 Claude 桌面版',
+  claudeKiro: '正价Kiro-Claude',
   account: '当前账号：{email}',
   confirmCode: '输入本机安装程序显示的设备码末四位',
   approve: '授权这台设备',

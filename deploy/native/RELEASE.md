@@ -21,12 +21,13 @@
 - 第二台部署前保持旧服务运行，确认它的当前目录、旧 manifest、数据库读取状态和 Redis 角色。
 - 两台都使用独立部署锁和各自的加密备份。回退代码时，旧程序必须能够读取迁移后的数据库。
 
-部署脚本只允许 `ADDITIVE_TRANSITIONS` 中登记过的迁移走这条路径，目前有两项：
+部署脚本只允许 `ADDITIVE_TRANSITIONS` 中登记过的迁移走这条路径，目前有三项：
 
 | 名称 | 迁移 | 批准文件 |
 | --- | --- | --- |
 | `image_price_8k` | `253_group_image_price_8k.sql`，可空列 | `/opt/sub2api/ops/image-8k-approval.json` |
 | `kiro_usage_meters` | `259_kiro_usage_meters.sql`，独立新表和两个索引，不改既有表 | `/opt/sub2api/ops/kiro-meters-approval.json` |
+| `codex_claude_group` | `260_codex_device_claude_group.sql`，把两张短期配对表的 `group_id` 检查从 9、11、12 放宽到再加 18，不改列，旧程序写入的行仍满足约束 | `/opt/sub2api/ops/claude-group-approval.json` |
 
 每项绑定上一版和目标版的迁移指纹，以及迁移前后的数据库签名，只允许按登记方向发布。服务器上的批准文件须为 root 所有、权限 0600，内容为 `{"sha256": 归档摘要, "before": 迁移前签名, "previous_commit": 上一版 commit}`。新版启动失败、迁移后签名与登记值一致时，脚本自动回到上一版；签名不在登记值内时停止新版，留待人工处理。显式 `rollback` 同样只接受登记的签名。其他迁移仍需隔离恢复演练。
 
