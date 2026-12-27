@@ -5,11 +5,15 @@ from contextlib import contextmanager
 import datetime as dt
 import fcntl
 import hashlib
+import http.client
+import ipaddress
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import socket
+import ssl
 import subprocess
 import tarfile
 import tempfile
@@ -214,7 +218,44 @@ def _health_urls(url, *, allow_public=False):
     return [base + '/health', base + '/setup/status', base + suffix]
 
 
-def _health_json(url, timeout=3):
+def _public_origin(value):
+    """Return a validated IP literal for --public-health-origin, or None."""
+    if value is None:
+        return None
+    try:
+        return str(ipaddress.ip_address(str(value)))
+    except ValueError:
+        raise ValueError('public health origin must be an IP address') from None
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """Connect to a fixed origin IP but keep the URL host for SNI and certificate checks."""
+
+    def __init__(self, host, *, origin, **kwargs):
+        kwargs['context'] = ssl.create_default_context()
+        super().__init__(host, **kwargs)
+        self._pinned_origin = origin
+        self._pinned_context = kwargs['context']
+
+    def connect(self):
+        sock = socket.create_connection((self._pinned_origin, self.port or 443), self.timeout)
+        try:
+            self.sock = self._pinned_context.wrap_socket(sock, server_hostname=self.host)
+        except BaseException:
+            sock.close()
+            raise
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, origin):
+        super().__init__()
+        self._origin = origin
+
+    def https_open(self, request):
+        return self.do_open(lambda host, **kwargs: _PinnedHTTPSConnection(host, origin=self._origin, **kwargs), request)
+
+
+def _health_json(url, timeout=3, origin=None):
     request = urllib.request.Request(
         url,
         headers={
@@ -232,7 +273,12 @@ def _health_json(url, timeout=3):
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, request, fp, code, msg, headers, newurl):
             return None
-    opener = urllib.request.build_opener(NoRedirect)
+    handlers = [NoRedirect]
+    if origin is not None:
+        # During a rolling release the edge may route to the other, older node.
+        # Pinning the origin checks this node through its public HTTPS entry.
+        handlers.append(_PinnedHTTPSHandler(origin))
+    opener = urllib.request.build_opener(*handlers)
     with opener.open(request, timeout=timeout) as response:
         body = response.read(64 * 1024 + 1)
         if len(body) > 64 * 1024:
@@ -241,19 +287,21 @@ def _health_json(url, timeout=3):
         return int(response.status), _json.loads(body.decode('utf-8'))
 
 
-def health(url, version, *, allow_public=False):
+def health(url, version, *, allow_public=False, origin=None):
     urls = _health_urls(url, allow_public=allow_public)
+    if origin is not None and (not allow_public or not urls[0].startswith('https://')):
+        raise ValueError('public health origin requires a public HTTPS health URL')
     for _ in range(45):
         try:
-            status, liveness = _health_json(urls[0])
+            status, liveness = _health_json(urls[0], origin=origin)
             marker = liveness.get('status') if isinstance(liveness, dict) else None
             if status < 200 or status >= 300 or not isinstance(marker, str) or marker.strip().lower() not in {'ok', 'healthy', 'ready', 'running', 'operational', 'complete', 'completed'}:
                 raise RuntimeError('liveness check failed')
-            status, readiness = _health_json(urls[1])
+            status, readiness = _health_json(urls[1], origin=origin)
             readiness_data = readiness.get('data', readiness) if isinstance(readiness, dict) else None
             if status < 200 or status >= 300 or readiness_data.get('needs_setup') is not False:
                 raise RuntimeError('readiness check failed')
-            status, settings = _health_json(urls[2])
+            status, settings = _health_json(urls[2], origin=origin)
             settings_data = settings.get('data', settings) if isinstance(settings, dict) else None
             if status >= 200 and status < 300 and settings_data.get('version') == version:
                 return True
@@ -267,7 +315,8 @@ def release_health(args, version):
     if not health(args.health_url, version):
         return False
     public_url = getattr(args, 'public_health_url', None)
-    return not public_url or health(public_url, version, allow_public=True)
+    origin = _public_origin(getattr(args, 'public_health_origin', None))
+    return not public_url or health(public_url, version, allow_public=True, origin=origin)
 
 
 def _next_attempt(root):
@@ -623,6 +672,10 @@ def deploy(args):
         stage.chmod(0o755)
         if getattr(args, 'public_health_url', None):
             _health_urls(args.public_health_url, allow_public=True)
+        if getattr(args, 'public_health_origin', None) is not None:
+            if not getattr(args, 'public_health_url', None):
+                raise ValueError('--public-health-origin requires --public-health-url')
+            _public_origin(args.public_health_origin)
         active = _service_active(args.service)
         verify_runtime_identity(stage, manifest)
         if active and previous is not None and previous_manifest is not None:
@@ -831,6 +884,7 @@ def build_parser():
     parser.add_argument('--service', default='sub2api.service')
     parser.add_argument('--health-url', default='http://127.0.0.1:8080/api/v1/settings/public')
     parser.add_argument('--public-health-url', help='optional public HTTPS settings endpoint checked after local health')
+    parser.add_argument('--public-health-origin', help='IP of this node; the public check connects there with the URL host as SNI')
     return parser
 
 

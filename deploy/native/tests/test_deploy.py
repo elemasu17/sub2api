@@ -111,6 +111,47 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(captured['request'].get_header('User-agent'), 'sub2api-deploy-health/1')
         self.assertEqual(captured['timeout'], 7)
 
+    def test_public_health_origin_pins_connection_and_keeps_host(self):
+        self.assertEqual(deploy._public_origin('43.130.141.122'), '43.130.141.122')
+        self.assertIsNone(deploy._public_origin(None))
+        for bad in ('z.aibj.cc', '43.130.141.122:443', ''):
+            with self.assertRaisesRegex(ValueError, 'IP address'):
+                deploy._public_origin(bad)
+        with self.assertRaisesRegex(ValueError, 'public HTTPS'):
+            deploy.health('http://127.0.0.1:8080/api/v1/settings/public', '1.0.0', origin='127.0.0.1')
+        connected = {}
+
+        class Socket:
+            def close(self):
+                connected['closed'] = True
+
+        class Context:
+            def wrap_socket(self, sock, server_hostname):
+                connected['sni'] = server_hostname
+                return sock
+
+        with patch.object(deploy.socket, 'create_connection', side_effect=lambda address, timeout: connected.setdefault('address', address) and Socket()), \
+             patch.object(deploy.ssl, 'create_default_context', return_value=Context()):
+            connection = deploy._PinnedHTTPSConnection('z.aibj.cc', origin='43.130.141.122', timeout=3)
+            connection.connect()
+        self.assertEqual(connected['address'], ('43.130.141.122', 443))
+        self.assertEqual(connected['sni'], 'z.aibj.cc')
+        self.assertEqual(connection.host, 'z.aibj.cc')
+
+    def test_public_health_origin_is_passed_to_every_public_request(self):
+        seen = []
+        replies = [(200, {'status': 'ok'}), (200, {'data': {'needs_setup': False}}), (200, {'data': {'version': '1.0.1'}})]
+
+        def fake(url, timeout=3, origin=None):
+            seen.append((url, origin))
+            return replies[len(seen) - 1]
+
+        with patch.object(deploy, '_health_json', side_effect=fake):
+            self.assertTrue(deploy.health('https://z.aibj.cc/api/v1/settings/public', '1.0.1',
+                                          allow_public=True, origin='43.130.141.122'))
+        self.assertEqual({origin for _, origin in seen}, {'43.130.141.122'})
+        self.assertEqual([url for url, _ in seen][0], 'https://z.aibj.cc/health')
+
     def test_runtime_identity_reads_embedded_version_and_commit(self):
         with tempfile.TemporaryDirectory() as directory:
             binary = Path(directory) / 'sub2api'
