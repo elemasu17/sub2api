@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"github.com/tidwall/gjson"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -18,6 +17,7 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/imroc/req/v3"
 	cache "github.com/patrickmn/go-cache"
+	"github.com/tidwall/gjson"
 )
 
 // ErrSparkShadowResetNotSupported is returned when ResetCredit is called on a
