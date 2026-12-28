@@ -502,9 +502,14 @@ func (s *KiroGatewayService) streamToClient(
 	cw := s.newClientWriter(c)
 
 	var firstTokenMs *int
+	// wroteContent 标记是否已经向客户端写出过真实事件。心跳只在此之后发：
+	// 之前写任何字节都会提交响应头，feedTranslatorChunk 返回的切号错误就
+	// 没法再交给上层换账号重试了。
+	wroteContent := false
 	cw.beforeFirstWrite = func() {
 		ms := int(time.Since(startTime).Milliseconds())
 		firstTokenMs = &ms
+		wroteContent = true
 	}
 
 	// responsesState 在 Responses 协议和 ChatCompletions 协议下都需要——它是
@@ -535,8 +540,40 @@ func (s *KiroGatewayService) streamToClient(
 	var streamDisconnect bool
 
 	buf := make([]byte, 32*1024)
+	// 上游读取放到后台协程，主循环才能在上游静默时按计时器发心跳，
+	// 见 kiroStreamKeepaliveInterval。
+	readNext := make(chan struct{})
+	readStop := make(chan struct{})
+	defer close(readStop)
+	reads := startKiroBodyReader(resp.Body, buf, readNext, readStop)
+	keepalive := time.NewTicker(kiroStreamKeepaliveInterval)
+	defer keepalive.Stop()
+	lastWriteAt := time.Now()
+	first := true
 	for {
-		n, readErr := resp.Body.Read(buf)
+		if !first {
+			readNext <- struct{}{}
+		}
+		first = false
+		var rr kiroReadResult
+	wait:
+		for {
+			select {
+			case r, ok := <-reads:
+				if !ok {
+					r = kiroReadResult{err: io.ErrUnexpectedEOF}
+				}
+				rr = r
+				break wait
+			case <-keepalive.C:
+				if wroteContent && !cw.Disconnected() && time.Since(lastWriteAt) >= kiroStreamKeepaliveInterval {
+					if writeKiroKeepalive(cw, outputProtocol) {
+						lastWriteAt = time.Now()
+					}
+				}
+			}
+		}
+		n, readErr := rr.n, rr.err
 		if n > 0 {
 			events, feedErr, done := s.feedTranslatorChunk(ctx, account, translator, buf[:n])
 			// I2：done/feedErr 由 feedTranslatorChunk 判定，但不管判定结果
@@ -546,6 +583,7 @@ func (s *KiroGatewayService) streamToClient(
 				if !writeOut(events) {
 					break // 客户端断开
 				}
+				lastWriteAt = time.Now()
 			}
 			if feedErr != nil {
 				return nil, feedErr
