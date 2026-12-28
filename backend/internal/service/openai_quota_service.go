@@ -17,6 +17,7 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/imroc/req/v3"
 	cache "github.com/patrickmn/go-cache"
+	"github.com/tidwall/gjson"
 )
 
 // ErrSparkShadowResetNotSupported is returned when ResetCredit is called on a
@@ -243,7 +244,11 @@ func (s *OpenAIQuotaService) queryUsage(ctx context.Context, accountID int64, ex
 			}
 			status := resp.StatusCode
 			if expected != nil {
-				return nil, infraerrors.New(mapUpstreamStatus(status), "OPENAI_QUOTA_UPSTREAM_ERROR", "upstream quota request failed")
+				failure := infraerrors.New(mapUpstreamStatus(status), "OPENAI_QUOTA_UPSTREAM_ERROR", "upstream quota request failed")
+				if kind := quotaWorkspaceFailure(status, resp.Bytes()); kind != "" {
+					failure = failure.WithMetadata(map[string]string{QuotaWorkspaceFailureKey: kind})
+				}
+				return nil, failure
 			}
 			if isOpenAIAutoResetContext(ctx) {
 				slog.Warn("openai_quota_query_failed", "account_id", accountID, "status", status, "source", "auto_reset")
@@ -897,6 +902,21 @@ func buildCodexSparkWindowExtraUpdates(usage *OpenAIQuotaUsage, now time.Time) m
 	}
 	updates["codex_usage_updated_at"] = now.Format(time.RFC3339)
 	return updates
+}
+
+// QuotaWorkspaceFailureKey marks a bound usage read that the upstream rejected for the workspace itself.
+const QuotaWorkspaceFailureKey = "workspace_failure"
+
+// quotaWorkspaceFailure classifies a 402 of a bound usage read. Only the status and a fixed detail code are read;
+// the body is never copied into the error.
+func quotaWorkspaceFailure(status int, body []byte) string {
+	if status != http.StatusPaymentRequired {
+		return ""
+	}
+	if gjson.GetBytes(body, "detail.code").String() == "deactivated_workspace" {
+		return "workspace_deactivated"
+	}
+	return "payment_required"
 }
 
 // mapUpstreamStatus collapses upstream HTTP statuses into a stable set we
