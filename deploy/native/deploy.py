@@ -504,12 +504,13 @@ CLAUDE_GROUP_AFTER = '089ae119c556e165bcda2a54e945cadf8c927bb50d85bf61cc7c28c073
 # Reviewed change: only 254_allow_8k_image_usage.sql, which replaces the
 # existing image billing CHECK with the 8K value while preserving the prior
 # exemptions. It is NOT VALID, so existing rows are not rechecked and the
-# 0.2.32 release can read the migrated database. BEFORE and AFTER were read
-# back from both production nodes using their database collation on 2026-12-28.
+# 0.2.32 release can read the migrated database. The migration runner hashes
+# trimmed SQL content. BEFORE and AFTER were read back from both production
+# nodes using their database collation on 2026-12-28.
 IMAGE_USAGE_254_PREVIOUS = CLAUDE_GROUP_TARGET
 IMAGE_USAGE_254_TARGET = '5ac9d118b0d8e905f1a8be82f1ae6439a6e8cbcf06d0de65b99bdef6b5e15263'
 IMAGE_USAGE_254_BEFORE = CLAUDE_GROUP_AFTER
-IMAGE_USAGE_254_AFTER = '9a231d3d4d9f2b4fb63cdb2f12655315fdc5713e6931431852d9228ec820ca0d'
+IMAGE_USAGE_254_AFTER = '37b3343fd8b0654014483efd1b1a6cca16388701e7b294955015863994943cb1'
 
 # Each entry permits exactly one directional transition and requires its own
 # root-only approval file under /opt/sub2api/ops.
