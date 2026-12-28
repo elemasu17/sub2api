@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -29,6 +30,25 @@ type usageObservation struct {
 	FiveHourReset *int64     `json:"five_hour_reset_at"`
 	Plan          *string    `json:"plan_type"`
 	LastSampleAt  *time.Time `json:"last_sample_at,omitempty"`
+}
+
+// workspaceFailureReason reports a bound 402 rejection of the selected workspace, only when the caller asks for it.
+func workspaceFailureReason(c *gin.Context, readErr error) string {
+	if c.GetHeader("X-Codex-Workspace-Failure") != "1" || len(c.Request.Header.Values("X-Codex-Workspace-Failure")) != 1 ||
+		infraerrors.Reason(readErr) != "OPENAI_QUOTA_UPSTREAM_ERROR" {
+		return ""
+	}
+	var app *infraerrors.ApplicationError
+	if !errors.As(readErr, &app) || app == nil {
+		return ""
+	}
+	switch app.Metadata[service.QuotaWorkspaceFailureKey] {
+	case "payment_required":
+		return "upstream_payment_required"
+	case "workspace_deactivated":
+		return "workspace_deactivated"
+	}
+	return ""
 }
 
 func scopedOAuthBinding(a *service.Account) gin.H {
@@ -132,6 +152,9 @@ func (h *OpenAIOAuthHandler) CodexUsageObservation(c *gin.Context) {
 		result.Reason = "quota_unavailable"
 		if infraerrors.Code(readErr) == http.StatusUnauthorized && infraerrors.Reason(readErr) == "OPENAI_QUOTA_UPSTREAM_ERROR" {
 			result.Status, result.Reason = "invalid", "upstream_unauthorized"
+		} else if reason := workspaceFailureReason(c, readErr); reason != "" {
+			// Opt-in: older callers keep reading quota_unavailable for these upstream rejections.
+			result.Reason = reason
 		}
 	} else if u != nil && u.AccountID != "" && u.AccountID == before.GetChatGPTAccountID() {
 		result.Status, result.Reason = "valid", "upstream_accepted"
