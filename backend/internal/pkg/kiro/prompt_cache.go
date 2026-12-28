@@ -357,10 +357,20 @@ func promptCacheMessageBlockSegment(role string, b apicompat.AnthropicContentBlo
 		}, true
 
 	case "tool_result":
-		text, _ := flattenToolResultContent(b.Content)
+		text, images, _ := flattenToolResultContent(b.Content)
+		fields := []string{"message", role, "tool_result", b.ToolUseID, text}
+		tokens := EstimateText(b.ToolUseID) + EstimateText(text)
+		// 工具返回的图片同样上送给模型，必须进入前缀哈希和 token 计数：
+		// 文本相同、图片不同的两次结果不能被当成同一前缀。
+		for _, img := range images {
+			fields = append(fields, "image", promptCacheImageFingerprint(&apicompat.AnthropicImageSource{
+				Type: "base64", MediaType: "image/" + img.Format, Data: img.Data,
+			}))
+			tokens += imageTokenEstimate
+		}
 		return promptCacheSegment{
-			fields: []string{"message", role, "tool_result", b.ToolUseID, text},
-			tokens: EstimateText(b.ToolUseID) + EstimateText(text),
+			fields: fields,
+			tokens: tokens,
 			ttl:    promptCacheTTLFromControl(b.CacheControl),
 		}, true
 

@@ -132,10 +132,13 @@ func convertMessage(m apicompat.AnthropicMessage) (Msg, error) {
 			})
 
 		case "tool_result":
-			text, err := flattenToolResultContent(b.Content)
+			text, images, err := flattenToolResultContent(b.Content)
 			if err != nil {
 				return Msg{}, err
 			}
+			// Kiro 的 toolResults 只能承载文本，工具返回的图片（读图片文件、截图）
+			// 并入本条 user 消息的 images 一起上送，否则模型看不到图。
+			out.Images = append(out.Images, images...)
 			out.ToolResults = append(out.ToolResults, ToolResult{
 				ToolUseID: b.ToolUseID,
 				Text:      text,
@@ -167,29 +170,38 @@ func convertImage(src *apicompat.AnthropicImageSource) (Image, error) {
 	return Image{Format: format, Data: src.Data}, nil
 }
 
-// flattenToolResultContent 把 tool_result 的 content（string 或 block 数组）压平成文本。
-func flattenToolResultContent(raw json.RawMessage) (string, error) {
+// flattenToolResultContent 把 tool_result 的 content（string 或 block 数组）压平成文本，
+// 并取出其中的 base64 图片块。非 base64 图片与 kiro.rs 一致跳过，不让整次请求失败。
+func flattenToolResultContent(raw json.RawMessage) (string, []Image, error) {
 	if len(raw) == 0 {
-		return "", nil
+		return "", nil, nil
 	}
 
 	var asString string
 	if err := json.Unmarshal(raw, &asString); err == nil {
-		return asString, nil
+		return asString, nil, nil
 	}
 
 	var blocks []apicompat.AnthropicContentBlock
 	if err := json.Unmarshal(raw, &blocks); err != nil {
-		return "", fmt.Errorf("decode tool_result content: %w", err)
+		return "", nil, fmt.Errorf("decode tool_result content: %w", err)
 	}
 
 	parts := make([]string, 0, len(blocks))
+	var images []Image
 	for _, b := range blocks {
-		if b.Type == "text" && b.Text != "" {
-			parts = append(parts, b.Text)
+		switch b.Type {
+		case "text":
+			if b.Text != "" {
+				parts = append(parts, b.Text)
+			}
+		case "image":
+			if img, err := convertImage(b.Source); err == nil {
+				images = append(images, img)
+			}
 		}
 	}
-	return strings.Join(parts, "\n\n"), nil
+	return strings.Join(parts, "\n\n"), images, nil
 }
 
 // MergeAdjacent 合并连续同角色的消息。

@@ -222,3 +222,32 @@ func TestStripToolContentDoesNotMutateInput(t *testing.T) {
 	require.Empty(t, out[0].ToolCalls)
 	require.Empty(t, out[0].ToolResults)
 }
+
+// TestFromAnthropicKeepsToolResultImages 覆盖 Claude Code 读图片文件 / 截图的场景：
+// 图片在 tool_result.content 里，必须并入本条 user 消息的 Images，不能被压平时丢掉。
+func TestFromAnthropicKeepsToolResultImages(t *testing.T) {
+	t.Parallel()
+
+	req := &apicompat.AnthropicRequest{
+		Messages: []apicompat.AnthropicMessage{{
+			Role: "user",
+			Content: rawJSON(t, `[
+				{"type":"tool_result","tool_use_id":"tu_1","content":[
+					{"type":"text","text":"a.png"},
+					{"type":"image","source":{"type":"base64","media_type":"image/png","data":"UE5H"}},
+					{"type":"image","source":{"type":"url","url":"https://example.com/b.png"}}
+				]},
+				{"type":"text","text":"what is in it?"}
+			]`),
+		}},
+	}
+
+	msgs, err := FromAnthropic(req)
+	require.NoError(t, err, "tool_result 里的非 base64 图片应跳过，而不是让整次请求失败")
+	require.Len(t, msgs, 1)
+	require.Len(t, msgs[0].ToolResults, 1)
+	require.Equal(t, "a.png", msgs[0].ToolResults[0].Text)
+	require.Len(t, msgs[0].Images, 1)
+	require.Equal(t, "png", msgs[0].Images[0].Format)
+	require.Equal(t, "UE5H", msgs[0].Images[0].Data)
+}

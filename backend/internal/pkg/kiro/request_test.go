@@ -390,3 +390,47 @@ func TestBuildRequestNoUsableMessages(t *testing.T) {
 	}, baseOpts())
 	require.ErrorIs(t, err, ErrNoMessages)
 }
+
+// TestBuildRequestToolResultImagesReachUpstream 覆盖 Claude Code 读图片文件 / 截图：
+// 图片在 tool_result.content 里，无论在当前消息还是历史里，都必须出现在
+// 对应 userInputMessage.images 中，同时 toolResults 文本保持不变。
+func TestBuildRequestToolResultImagesReachUpstream(t *testing.T) {
+	t.Parallel()
+
+	toolResult := func(id, data string) string {
+		return `{"type":"tool_result","tool_use_id":"` + id + `","content":[
+			{"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":"` + data + `"}}
+		]}`
+	}
+	req := &apicompat.AnthropicRequest{
+		Messages: []apicompat.AnthropicMessage{
+			{Role: "user", Content: rawJSON(t, `"read both"`)},
+			{Role: "assistant", Content: rawJSON(t, `[{"type":"tool_use","id":"tu_1","name":"Read","input":{}}]`)},
+			{Role: "user", Content: rawJSON(t, `[`+toolResult("tu_1", "T0xE")+`]`)},
+			{Role: "assistant", Content: rawJSON(t, `[{"type":"tool_use","id":"tu_2","name":"Read","input":{}}]`)},
+			{Role: "user", Content: rawJSON(t, `[`+toolResult("tu_2", "TkVX")+`,{"type":"text","text":"compare"}]`)},
+		},
+		Tools: []apicompat.AnthropicTool{{Name: "Read", InputSchema: rawJSON(t, `{"type":"object"}`)}},
+	}
+
+	out, err := BuildRequest(req, baseOpts())
+	require.NoError(t, err)
+
+	um := out.ConversationState.CurrentMessage.UserInputMessage
+	require.Len(t, um.Images, 1)
+	require.Equal(t, "jpeg", um.Images[0].Format)
+	require.Equal(t, "TkVX", um.Images[0].Source.Bytes)
+	require.NotNil(t, um.UserInputMessageContext)
+	require.Len(t, um.UserInputMessageContext.ToolResults, 1)
+	require.Equal(t, "tu_2", um.UserInputMessageContext.ToolResults[0].ToolUseID)
+
+	var historyImages []string
+	for _, h := range out.ConversationState.History {
+		if h.UserInputMessage != nil {
+			for _, img := range h.UserInputMessage.Images {
+				historyImages = append(historyImages, img.Source.Bytes)
+			}
+		}
+	}
+	require.Equal(t, []string{"T0xE"}, historyImages, "历史里的工具图片也要保留")
+}
