@@ -18,6 +18,7 @@ import (
 const kiroUpstreamTimeout = 10 * time.Minute
 
 // KiroGatewayService 负责把 Anthropic 请求转发到 Kiro 上游。
+// 上游请求构造采用 kiro.rs 的 Kiro IDE 协议，见 pkg/kiro/rust_compat.go。
 //
 // 结构对齐 AntigravityGatewayService：本文件只管「怎么把一次请求发出去」，
 // 编排、流式写出与错误分类在 kiro_gateway_service.go。
@@ -27,9 +28,6 @@ const kiroUpstreamTimeout = 10 * time.Minute
 // 账号仓储（重读账号 / 落库设备指纹）、OAuth 刷新入口、Kiro 刷新执行器、
 // 运行时调度熔断器。不加限流/计费/配额依赖——那些是 Task 19-21 的范围。
 type KiroGatewayService struct {
-	// clientProfile 可被测试或配置覆盖。
-	clientProfile *kiro.ClientProfile
-
 	accountRepo      AccountRepository
 	oauthRefreshAPI  *OAuthRefreshAPI
 	kiroOAuthService *KiroOAuthService
@@ -58,13 +56,9 @@ type KiroGatewayService struct {
 
 	// callEndpointOverride 仅供测试使用，生产路径必须为 nil。
 	//
-	// kiro.EndpointsFor 返回的是真实的 AWS/CLI 域名（q.<region>.amazonaws.com
-	// 等），单元测试环境里既连不通也不该连——ForwardUpstream 的集成测试要
-	// 验证的是编排逻辑（跨端点重试、decideKiroAction 的执行、流式转译），
-	// 不是 Task 16 已经用 httptest 独立测过的请求头构造。测试通过设置这个
-	// 字段，把请求路由到本地 httptest 假上游，同时保留 kiro.EndpointsFor
-	// 真实的端点数量/顺序，让 hasMoreEndpoints 相关的决策分支照常被真实
-	// 触达。见 forwardCallEndpoint。
+	// kiro.RustEndpointsFor 返回的是真实的 q.<region>.amazonaws.com 域名，
+	// 单元测试环境里既连不通也不该连。测试通过设置这个字段，把请求路由到
+	// 本地 httptest 假上游。见 forwardCallEndpoint。
 	callEndpointOverride func(ctx context.Context, account *Account, ep kiro.Endpoint, payload []byte) (*http.Response, error)
 
 	// promptCache 是账号级、进程内的本地 prompt cache 模拟（kiro.PromptCacheTracker
@@ -143,17 +137,9 @@ func NewKiroGatewayService(
 	}
 }
 
-// profile 返回生效的客户端版本组合。
-func (s *KiroGatewayService) profile() kiro.ClientProfile {
-	if s != nil && s.clientProfile != nil {
-		return *s.clientProfile
-	}
-	return kiro.DefaultClientProfile()
-}
-
 // callEndpoint 向指定端点发起一次请求。
 //
-// 调用方负责按 kiro.EndpointsFor 的顺序重试；本函数只发一次。
+// 调用方负责决定是否重试；本函数只发一次。
 // 返回的 *http.Response 由调用方关闭。
 func (s *KiroGatewayService) callEndpoint(ctx context.Context, account *Account, ep kiro.Endpoint, payload []byte) (*http.Response, error) {
 	if account == nil {
@@ -165,12 +151,12 @@ func (s *KiroGatewayService) callEndpoint(ctx context.Context, account *Account,
 	// persistMachineIDIfGenerated。
 	machineID, _ := EnsureKiroMachineID(account.Credentials)
 
-	header := kiro.BuildHeaders(kiro.HeaderOptions{
+	header := kiro.BuildRustCompatAPIHeaders(kiro.HeaderOptions{
 		Endpoint:    ep,
 		BearerToken: account.KiroBearerToken(),
 		MachineID:   machineID,
 		IsAPIKey:    account.IsKiroAPIKeyAccount(),
-		Profile:     s.profile(),
+		Profile:     kiro.RustCompatProfile(),
 	})
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ep.URL, bytes.NewReader(payload))
@@ -178,6 +164,11 @@ func (s *KiroGatewayService) callEndpoint(ctx context.Context, account *Account,
 		return nil, fmt.Errorf("kiro: build request: %w", err)
 	}
 	req.Header = header
+	if host := req.Header.Get("Host"); host != "" {
+		req.Host = host
+	}
+	// reqwest (used by kiro.rs) explicitly closes each upstream request.
+	req.Close = true
 
 	hc, err := s.httpClientFor(ctx, account)
 	if err != nil {
@@ -193,7 +184,14 @@ func (s *KiroGatewayService) callEndpoint(ctx context.Context, account *Account,
 
 // httpClientFor 返回按账号代理配置构建的客户端。
 func (s *KiroGatewayService) httpClientFor(ctx context.Context, account *Account) (*http.Client, error) {
-	proxyURL := s.resolveProxyURL(ctx, account)
+	var proxyRepo ProxyRepository
+	if s != nil {
+		proxyRepo = s.proxyRepo
+	}
+	proxyURL, err := resolveKiroProxyURLStrict(ctx, account, proxyRepo)
+	if err != nil {
+		return nil, err
+	}
 	hc, err := httpclient.GetClient(httpclient.Options{
 		ProxyURL: proxyURL,
 		Timeout:  kiroUpstreamTimeout,
@@ -202,24 +200,4 @@ func (s *KiroGatewayService) httpClientFor(ctx context.Context, account *Account
 		return nil, fmt.Errorf("kiro: build http client: %w", err)
 	}
 	return hc, nil
-}
-
-// resolveProxyURL 返回账号的代理地址：优先用已预加载的 account.Proxy，
-// 未预加载时按 ProxyID 现查仓储兜底——对齐 GrokQuotaService.resolveProxyURL
-// 的既有模式（真实账号测试后走查代码发现 Kiro 这条路径之前没有兜底，账号
-// 配了代理但调用路径没预加载 Proxy 时会悄悄走直连，不是假设性风险）。
-func (s *KiroGatewayService) resolveProxyURL(ctx context.Context, account *Account) string {
-	if account == nil || account.ProxyID == nil {
-		return ""
-	}
-	switch {
-	case account.Proxy != nil:
-		return account.Proxy.URL()
-	case s != nil && s.proxyRepo != nil:
-		if proxy, err := s.proxyRepo.GetByID(ctx, *account.ProxyID); err == nil && proxy != nil {
-			account.Proxy = proxy
-			return proxy.URL()
-		}
-	}
-	return ""
 }

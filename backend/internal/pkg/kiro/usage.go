@@ -253,9 +253,11 @@ func BuildUsageLimitsURL(qHost, profileArn string) string {
 	q := url.Values{}
 	q.Set("origin", "AI_EDITOR")
 	q.Set("resourceType", "AGENTIC_REQUEST")
-	q.Set("isEmailRequired", "true")
 	if arn := strings.TrimSpace(profileArn); arn != "" {
 		q.Set("profileArn", arn)
 	}
-	return strings.TrimSuffix(qHost, "/") + "/getUsageLimits?" + q.Encode()
+	// kiro.rs uses urlencoding::encode for profileArn, which renders spaces as
+	// %20 instead of the application/x-www-form-urlencoded '+' form emitted by
+	// url.Values.Encode.
+	return strings.TrimSuffix(qHost, "/") + "/getUsageLimits?" + strings.ReplaceAll(q.Encode(), "+", "%20")
 }

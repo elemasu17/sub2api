@@ -58,6 +58,9 @@ func (f *KiroQuotaFetcher) CanFetch(account *Account) bool {
 // nextDateReset），而不是映射后的服务层 UsageInfo。同时把响应体原样带出，
 // 供 FetchQuota 填充 QuotaResult.Raw，避免调用两次上游。
 func (f *KiroQuotaFetcher) fetchUsageLimits(ctx context.Context, account *Account, proxyURL string) (*kiro.UsageLimits, []byte, error) {
+	if account != nil && account.ProxyID != nil && strings.TrimSpace(proxyURL) == "" {
+		return nil, nil, fmt.Errorf("kiro: account %d has proxy_id %d but no resolved proxy URL", account.ID, *account.ProxyID)
+	}
 	endpoint := kiro.BuildUsageLimitsURL(f.qHostFor(account), account.KiroProfileArn())
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
@@ -66,13 +69,17 @@ func (f *KiroQuotaFetcher) fetchUsageLimits(ctx context.Context, account *Accoun
 	}
 	// 复用转发路径的指纹头，避免额度探测与转发呈现两种客户端形态。
 	machineID, _ := EnsureKiroMachineID(account.Credentials)
-	req.Header = kiro.BuildHeaders(kiro.HeaderOptions{
-		Endpoint:    kiro.Endpoint{Origin: "AI_EDITOR"},
-		BearerToken: account.KiroBearerToken(),
-		MachineID:   machineID,
-		IsAPIKey:    account.IsKiroAPIKeyAccount(),
-		Profile:     kiro.DefaultClientProfile(),
-	})
+	req.Header = kiro.BuildRustCompatUsageHeaders(
+		endpoint,
+		account.KiroBearerToken(),
+		machineID,
+		account.IsKiroAPIKeyAccount(),
+		kiro.RustCompatProfile(),
+	)
+	if host := req.Header.Get("Host"); host != "" {
+		req.Host = host
+	}
+	req.Close = true
 
 	hc, err := httpclient.GetClient(httpclient.Options{ProxyURL: proxyURL, Timeout: kiroQuotaTimeout})
 	if err != nil {

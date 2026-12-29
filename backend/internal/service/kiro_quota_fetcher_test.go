@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -90,6 +91,89 @@ func TestKiroQuotaFetcherUpstreamError(t *testing.T) {
 		Credentials: map[string]any{"auth_method": "social", "access_token": "at"},
 	}, "")
 	require.Error(t, err)
+}
+
+func TestKiroQuotaFetcherUsesConfiguredProxy(t *testing.T) {
+	var proxyCalls int
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyCalls++
+		if !r.URL.IsAbs() {
+			t.Errorf("HTTP proxy must receive an absolute request URL")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"subscriptionInfo":{"subscriptionTitle":"KIRO PRO"},"usageBreakdownList":[{"resourceType":"CREDIT","currentUsage":1,"usageLimit":10}]}`))
+	}))
+	defer proxy.Close()
+
+	proxyID := int64(77)
+	account := &Account{
+		ID:       1,
+		Platform: PlatformKiro,
+		ProxyID:  &proxyID,
+		Credentials: map[string]any{
+			"auth_method":  "social",
+			"access_token": "at",
+		},
+	}
+	f := NewKiroQuotaFetcher()
+	f.qHostFor = func(*Account) string { return "http://q.internal.example" }
+
+	result, err := f.FetchQuota(context.Background(), account, proxy.URL)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.Equal(t, 1, proxyCalls)
+}
+
+func TestKiroQuotaFetcherRejectsConfiguredProxyWithoutURL(t *testing.T) {
+	proxyID := int64(77)
+	account := &Account{
+		ID:          1,
+		Platform:    PlatformKiro,
+		ProxyID:     &proxyID,
+		Credentials: map[string]any{"auth_method": "social", "access_token": "at"},
+	}
+
+	f := NewKiroQuotaFetcher()
+	_, err := f.FetchQuota(context.Background(), account, "")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "no resolved proxy URL")
+}
+
+func TestKiroQuotaFetcherNeverFallsBackToDirectWhenProxyFails(t *testing.T) {
+	var directCalls int
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		directCalls++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	proxyAddr := listener.Addr().String()
+	require.NoError(t, listener.Close())
+	proxyHost, proxyPortString, err := net.SplitHostPort(proxyAddr)
+	require.NoError(t, err)
+	proxyPort, err := strconv.Atoi(proxyPortString)
+	require.NoError(t, err)
+
+	proxyID := int64(78)
+	account := &Account{
+		ID:       1,
+		Platform: PlatformKiro,
+		ProxyID:  &proxyID,
+		Credentials: map[string]any{
+			"auth_method":  "social",
+			"access_token": "at",
+		},
+	}
+	f := NewKiroQuotaFetcher()
+	f.qHostFor = func(*Account) string { return upstream.URL }
+
+	_, err = f.FetchQuota(context.Background(), account, (&Proxy{
+		Protocol: "http", Host: proxyHost, Port: proxyPort,
+	}).URL())
+	require.Error(t, err)
+	require.Equal(t, 0, directCalls, "额度查询代理失败时绝不能回退到直连上游")
 }
 
 // TestKiroCreditsCooldownUsesRealResetTime 覆盖比 Antigravity 更准的一点：

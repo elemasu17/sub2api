@@ -7,9 +7,13 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"hash/crc32"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -77,8 +81,8 @@ func kiroTestConcatFrames(frames ...[]byte) []byte {
 }
 
 // --- 假上游：用 httptest 起一个真实的本地 HTTP server，callEndpointOverride
-// 把 ForwardUpstream 的每次上游调用都路由过来，而不是连 kiro.EndpointsFor
-// 给出的真实 AWS/CLI 域名（单测环境连不通，也不该连）。
+// 把 ForwardUpstream 的每次上游调用都路由到本地假上游，而不是连接真实
+// AWS 域名（单测环境连不通，也不该连）。
 
 func kiroTestFakeUpstream(t *testing.T, handler func(callIndex int) (status int, body []byte)) (*httptest.Server, *int32) {
 	t.Helper()
@@ -175,7 +179,8 @@ func TestKiroResolveProxyURLFallsBackToRepositoryWhenNotPreloaded(t *testing.T) 
 	svc := &KiroGatewayService{proxyRepo: repo}
 	account := &Account{ID: 1, Platform: PlatformKiro, ProxyID: &proxyID}
 
-	got := svc.resolveProxyURL(context.Background(), account)
+	got, err := resolveKiroProxyURLStrict(context.Background(), account, svc.proxyRepo)
+	require.NoError(t, err)
 	require.Equal(t, "http://proxy.internal:8080", got)
 	require.NotNil(t, account.Proxy, "查到之后应该把结果写回 account.Proxy，避免同一账号在同一次请求里重复查仓储")
 }
@@ -199,8 +204,9 @@ func TestKiroResolveProxyURLPrefersPreloadedProxyOverRepository(t *testing.T) {
 		Proxy:    &Proxy{ID: proxyID, Protocol: "socks5", Host: "preloaded.internal", Port: 1080},
 	}
 
-	got := svc.resolveProxyURL(context.Background(), account)
-	require.Equal(t, "socks5://preloaded.internal:1080", got)
+	got, err := resolveKiroProxyURLStrict(context.Background(), account, svc.proxyRepo)
+	require.NoError(t, err)
+	require.Equal(t, "socks5h://preloaded.internal:1080", got)
 }
 
 // TestKiroResolveProxyURLReturnsEmptyWhenAccountHasNoProxy 覆盖账号本来就
@@ -216,8 +222,37 @@ func TestKiroResolveProxyURLReturnsEmptyWhenAccountHasNoProxy(t *testing.T) {
 	svc := &KiroGatewayService{proxyRepo: repo}
 	account := &Account{ID: 1, Platform: PlatformKiro}
 
-	got := svc.resolveProxyURL(context.Background(), account)
+	got, err := resolveKiroProxyURLStrict(context.Background(), account, svc.proxyRepo)
+	require.NoError(t, err)
 	require.Equal(t, "", got)
+}
+
+func TestResolveKiroProxyURLStrictFailsClosedWhenLookupFails(t *testing.T) {
+	proxyID := int64(9)
+	repo := &mockProxyRepoForOAuth{
+		getByIDFunc: func(context.Context, int64) (*Proxy, error) {
+			return nil, errors.New("database unavailable")
+		},
+	}
+	account := &Account{ID: 1, Platform: PlatformKiro, ProxyID: &proxyID}
+
+	got, err := resolveKiroProxyURLStrict(context.Background(), account, repo)
+	require.Error(t, err)
+	require.Empty(t, got)
+}
+
+func TestResolveKiroProxyURLStrictRejectsMismatchedPreloadedProxy(t *testing.T) {
+	proxyID := int64(9)
+	account := &Account{
+		ID:       1,
+		Platform: PlatformKiro,
+		ProxyID:  &proxyID,
+		Proxy:    &Proxy{ID: 10, Protocol: "http", Host: "proxy.internal", Port: 8080},
+	}
+
+	got, err := resolveKiroProxyURLStrict(context.Background(), account, nil)
+	require.Error(t, err)
+	require.Empty(t, got)
 }
 
 func kiroTestContext() (*httptest.ResponseRecorder, *gin.Context) {
@@ -371,35 +406,24 @@ func TestKiroForwardAsChatCompletionsRejectsNonClaudeModel(t *testing.T) {
 	require.Contains(t, recorder.Body.String(), `"invalid_request_error"`, "非 Claude 模型走 ChatCompletions 协议应返回 OpenAI 系错误形状，不是 Anthropic 形状")
 }
 
-// TestKiroForwardUpstreamFirstEndpoint429ThenSecondSucceeds 覆盖端点级重试：
-// 第一个端点 429，第二个端点成功，客户端完全无感（看不到第一次失败的任何痕迹）。
-func TestKiroForwardUpstreamFirstEndpoint429ThenSecondSucceeds(t *testing.T) {
-	successFrames := kiroTestConcatFrames(
-		kiroTestEventFrame("assistantResponseEvent", `{"content":"ok"}`),
-	)
-
-	srv, calls := kiroTestFakeUpstream(t, func(idx int) (int, []byte) {
-		if idx == 0 {
-			return http.StatusTooManyRequests, []byte(`{"message":"rate limited, try again later"}`)
-		}
-		return http.StatusOK, successFrames
+// TestKiroForwardUpstreamRustEndpoint429DoesNotUseLegacyFallback 覆盖协议迁移
+// 后的端点策略。Rust 实现只有 Kiro IDE 端点，429 后不能切换到旧的
+// CodeWhisperer/Amazon Q Go 端点。
+func TestKiroForwardUpstreamRustEndpoint429DoesNotUseLegacyFallback(t *testing.T) {
+	srv, calls := kiroTestFakeUpstream(t, func(int) (int, []byte) {
+		return http.StatusTooManyRequests, []byte(`{"message":"rate limited, try again later"}`)
 	})
 
 	svc := &KiroGatewayService{}
 	svc.callEndpointOverride = kiroTestOverrideCallingServer(srv)
 
 	account := kiroTestOAuthAccount(2)
-	recorder, c := kiroTestContext()
+	_, c := kiroTestContext()
 
 	result, err := svc.ForwardUpstream(context.Background(), c, account, []byte(kiroTestRequestBody))
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	require.EqualValues(t, 2, atomic.LoadInt32(calls), "第一个端点 429 后必须换第二个端点重试")
-
-	out := recorder.Body.String()
-	require.NotContains(t, out, "rate limited", "客户端不应看到第一个端点失败的任何痕迹")
-	require.Contains(t, out, "event: message_start")
-	require.Contains(t, out, "event: message_stop")
+	require.Error(t, err)
+	require.Nil(t, result)
+	require.EqualValues(t, 1, atomic.LoadInt32(calls), "Rust IDE 端点失败后不得回退到旧 Go 端点")
 }
 
 // TestKiroForwardUpstreamBadRequestNeverRetriesOrFailsOver 是红线二的集成测试：
@@ -425,11 +449,11 @@ func TestKiroForwardUpstreamBadRequestNeverRetriesOrFailsOver(t *testing.T) {
 	require.EqualValues(t, 1, atomic.LoadInt32(calls), "400 不应重试也不应换端点")
 }
 
-// TestKiroForwardUpstreamInvalidModelIDExhaustsEndpointsWithoutBlockingAccount
-// 是红线一的集成测试：INVALID_MODEL_ID 在三个端点全部复现后返回错误，
+// TestKiroForwardUpstreamInvalidModelIDDoesNotBlockAccount 是红线一的集成测试：
+// INVALID_MODEL_ID 在 Rust IDE 端点复现后返回错误，
 // 但账号绝不能被标记为故障——这是 decideKiroAction 两条红线里最容易被
 // 破坏的一条，必须做到断言严丝合缝。
-func TestKiroForwardUpstreamInvalidModelIDExhaustsEndpointsWithoutBlockingAccount(t *testing.T) {
+func TestKiroForwardUpstreamInvalidModelIDDoesNotBlockAccount(t *testing.T) {
 	srv, calls := kiroTestFakeUpstream(t, func(int) (int, []byte) {
 		return http.StatusBadRequest, []byte(`{"message":"INVALID_MODEL_ID: model not available in this region"}`)
 	})
@@ -452,7 +476,7 @@ func TestKiroForwardUpstreamInvalidModelIDExhaustsEndpointsWithoutBlockingAccoun
 	require.Equal(t, NextAccountStop, failoverErr.NextAccountAction,
 		"红线一：网络/区域问题（INVALID_MODEL_ID）绝不能触发账号转移")
 
-	require.EqualValues(t, 3, atomic.LoadInt32(calls), "OAuth 账号应轮完全部 3 个端点后才中止")
+	require.EqualValues(t, 1, atomic.LoadInt32(calls), "Rust IDE 协议只允许请求单一端点")
 
 	require.False(t, repo.called(), "红线一：INVALID_MODEL_ID 绝不能禁用账号")
 }
@@ -565,6 +589,38 @@ func TestKiroCreditsExhaustedCooldownConcurrentCallsCollapseViaSingleflight(t *t
 	for i, until := range results {
 		require.WithinDuration(t, reset, until, 2*time.Second, "goroutine %d 应该拿到真实 nextDateReset，而不是 fallback 冷却", i)
 	}
+}
+
+func TestKiroCreditsExhaustedUsageLookupUsesConfiguredProxy(t *testing.T) {
+	var proxyCalls int32
+	proxyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&proxyCalls, 1)
+		require.True(t, r.URL.IsAbs(), "getUsageLimits must reach the HTTP proxy")
+		_, _ = w.Write([]byte(`{"usageBreakdownList":[{"resourceType":"CREDIT","currentUsage":10,"usageLimit":10,"nextDateReset":4102444800}]}`))
+	}))
+	t.Cleanup(proxyServer.Close)
+
+	proxyURL, err := url.Parse(proxyServer.URL)
+	require.NoError(t, err)
+	host, port, err := net.SplitHostPort(proxyURL.Host)
+	require.NoError(t, err)
+	proxyPort, err := strconv.Atoi(port)
+	require.NoError(t, err)
+
+	proxyID := int64(89)
+	account := kiroTestOAuthAccount(202)
+	account.ProxyID = &proxyID
+	account.Proxy = &Proxy{ID: proxyID, Protocol: "http", Host: host, Port: proxyPort}
+
+	svc := &KiroGatewayService{
+		creditsQuotaFetcherOverride: &KiroQuotaFetcher{
+			qHostFor: func(*Account) string { return "http://q.internal.example" },
+		},
+	}
+
+	until := svc.creditsExhaustedCooldownUntil(context.Background(), account)
+	require.True(t, until.After(time.Now()))
+	require.EqualValues(t, 1, atomic.LoadInt32(&proxyCalls))
 }
 
 // --- I1 + I2：streamToClient 流内 exception 帧处理的回归 ---
@@ -753,11 +809,8 @@ func TestKiroTestConnectionBypassesWhitelistAndAsksRealUpstream(t *testing.T) {
 // 覆盖上游真的拒绝的情况（真实场景：claude-fable-5 被 Kiro 判定
 // INVALID_MODEL_ID）——测试连接必须把上游的真实拒绝原样报错给调用方，
 // 而不是显示"完成"。INVALID_MODEL_ID 命中 classifyMarkers 归类成
-// SignalNetworkRegion（"红线2"：网络/区域问题不能归咎账号），
-// decideKiroAction 会在有更多端点时换端点重试，所以这里会看到 3 次调用
-// （kiroTestOAuthAccount 是非 API Key 账号，对应 3 个端点）而不是 1 次——
-// 与 TestKiroForwardUpstreamInvalidModelIDExhaustsEndpointsWithoutBlockingAccount
-// 覆盖的是同一条不变式。
+// SignalNetworkRegion（"红线2"：网络/区域问题不能归咎账号）。生产路径
+// 只使用 kiro.rs 的单一 IDE 端点，因此不会重新进入旧 Go 端点。
 func TestKiroTestConnectionSurfacesRealUpstreamRejectionForUnsupportedModel(t *testing.T) {
 	srv, calls := kiroTestFakeUpstream(t, func(int) (int, []byte) {
 		return http.StatusBadRequest, []byte(`{"message":"Invalid model. Please select a different model to continue.","reason":"INVALID_MODEL_ID"}`)
@@ -770,7 +823,7 @@ func TestKiroTestConnectionSurfacesRealUpstreamRejectionForUnsupportedModel(t *t
 
 	_, err := svc.TestConnection(context.Background(), account, "claude-fable-5")
 	require.Error(t, err, "上游真实拒绝时必须报错，不能显示成功")
-	require.EqualValues(t, 3, atomic.LoadInt32(calls), "INVALID_MODEL_ID 必须换遍所有端点重试，不归咎账号")
+	require.EqualValues(t, 1, atomic.LoadInt32(calls), "Rust IDE 端点失败后不得回退到旧 Go 端点")
 }
 
 // TestKiroForwardUpstreamRejectsUnsupportedModel 是用户真实账号测试报告的

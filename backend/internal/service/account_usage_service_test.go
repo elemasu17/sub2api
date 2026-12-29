@@ -2,9 +2,15 @@ package service
 
 import (
 	"context"
+	"net"
 	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 type accountUsageCodexProbeRepo struct {
@@ -112,6 +118,154 @@ func TestShouldRefreshOpenAICodexSnapshot_SparkShadowIgnoresWSv2(t *testing.T) {
 	}
 	if shouldRefreshOpenAICodexSnapshot(normalNoWS, usage, now) {
 		t.Fatal("expected non-WSv2 normal account to skip codex probe refresh")
+	}
+}
+
+func TestShouldProbeOpenAICodexSnapshot_CooldownAndForceIsolation(t *testing.T) {
+	t.Parallel()
+
+	svc := &AccountUsageService{cache: NewUsageCache()}
+	base := time.Date(2026, 12, 24, 1, 0, 0, 0, time.UTC)
+
+	// 1. Initial passive probe is allowed, then throttled for openAIProbeCacheTTL.
+	if !svc.shouldProbeOpenAICodexSnapshot(101, base, false) {
+		t.Fatal("expected initial non-forced probe to be allowed")
+	}
+	if svc.shouldProbeOpenAICodexSnapshot(101, base.Add(openAIProbeCacheTTL-time.Second), false) {
+		t.Fatal("expected non-forced probe within openAIProbeCacheTTL to be throttled")
+	}
+
+	// 2. An explicit manual force refresh right after a non-forced probe is still allowed.
+	forceAt := base.Add(5 * time.Second)
+	if !svc.shouldProbeOpenAICodexSnapshot(101, forceAt, true) {
+		t.Fatal("expected manual force probe after non-forced probe to be allowed")
+	}
+
+	// 3. Rapid repeated force=true probes within openAIForceProbeCooldown are throttled
+	//    (prevents stale/buggy clients from looping synthetic upstream probes every few seconds).
+	if svc.shouldProbeOpenAICodexSnapshot(101, forceAt.Add(openAIForceProbeCooldown-time.Second), true) {
+		t.Fatal("expected repeated force probe within cooldown to be throttled")
+	}
+
+	// 4. Non-forced probe stays throttled relative to the force probe timestamp.
+	if svc.shouldProbeOpenAICodexSnapshot(101, forceAt.Add(openAIProbeCacheTTL-time.Second), false) {
+		t.Fatal("expected non-forced probe within TTL after force probe to be throttled")
+	}
+
+	// 5. After openAIForceProbeCooldown elapses, another explicit force probe is allowed.
+	if !svc.shouldProbeOpenAICodexSnapshot(101, forceAt.Add(openAIForceProbeCooldown), true) {
+		t.Fatal("expected force probe after cooldown to be allowed")
+	}
+
+	// 6. After openAIProbeCacheTTL elapses from the last probe, non-forced probe is allowed again.
+	if !svc.shouldProbeOpenAICodexSnapshot(101, forceAt.Add(openAIForceProbeCooldown+openAIProbeCacheTTL), false) {
+		t.Fatal("expected non-forced probe after TTL to be allowed")
+	}
+}
+
+func TestAccountUsageService_GetOpenAIUsage_FailedForceProbeDoesNotEnterCooldown(t *testing.T) {
+	t.Parallel()
+
+	observedAt := time.Now().Add(-2 * time.Hour).UTC().Truncate(time.Second)
+	svc := &AccountUsageService{cache: NewUsageCache()}
+	account := &Account{
+		ID:       4041,
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeOAuth,
+		Extra: map[string]any{
+			"codex_7d_used_percent":  88.0,
+			"codex_usage_updated_at": observedAt.Format(time.RFC3339),
+		},
+	}
+
+	// First forced refresh fails locally (no access token); it must NOT hold the 30s
+	// force cooldown so an immediate retry still probes and still reports the error
+	// instead of silently clearing the frontend refresh-failed warning.
+	first, err := svc.getOpenAIUsage(context.Background(), account, true)
+	if err != nil {
+		t.Fatalf("first getOpenAIUsage() error = %v", err)
+	}
+	if first.ErrorCode != errorCodeQuotaRefreshFailed {
+		t.Fatalf("first attempt ErrorCode = %q, want %q", first.ErrorCode, errorCodeQuotaRefreshFailed)
+	}
+
+	second, err := svc.getOpenAIUsage(context.Background(), account, true)
+	if err != nil {
+		t.Fatalf("second getOpenAIUsage() error = %v", err)
+	}
+	if second.ErrorCode != errorCodeQuotaRefreshFailed {
+		t.Fatalf("immediate retry after failure must not be silenced by force cooldown: got ErrorCode = %q, want %q", second.ErrorCode, errorCodeQuotaRefreshFailed)
+	}
+}
+
+func TestAccountUsageService_GetOpenAIUsage_SuccessfulForceProbeEnforcesCooldown(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	parentID := int64(5001)
+	shadow := &Account{
+		ID:              5002,
+		ParentAccountID: &parentID,
+		Platform:        PlatformOpenAI,
+		Type:            AccountTypeOAuth,
+		Status:          StatusActive,
+		QuotaDimension:  QuotaDimensionSpark,
+	}
+	parent := &Account{
+		ID:       parentID,
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeOAuth,
+		Status:   StatusActive,
+		Credentials: map[string]any{
+			"chatgpt_account_id": "org-force-cooldown",
+		},
+	}
+	repo := &sparkShadowUsageTestRepo{
+		accounts:      map[int64]*Account{parentID: parent, shadow.ID: shadow},
+		updateExtraCh: make(chan map[string]any, 4),
+	}
+	tokens := &stubQuotaTokenCache{tokens: map[string]string{
+		OpenAITokenCacheKey(parent): "fake-access-token",
+	}}
+	tokenProvider := NewOpenAITokenProvider(repo, tokens, nil)
+
+	var upstreamHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		upstreamHits.Add(1)
+		w.Header().Set("content-type", "application/json")
+		_, _ = w.Write([]byte(`{"additional_rate_limits":[{"metered_feature":"codex_bengalfox","rate_limit":{"primary_window":{"used_percent":25,"reset_after_seconds":3600,"limit_window_seconds":18000},"secondary_window":{"used_percent":12,"reset_after_seconds":86400,"limit_window_seconds":604800}}}]}`))
+	}))
+	defer srv.Close()
+
+	svc := &AccountUsageService{
+		accountRepo:        repo,
+		openAIQuotaService: NewOpenAIQuotaService(repo, nil, tokenProvider, newQuotaRedirectingFactory(srv), nil),
+		cache:              NewUsageCache(),
+	}
+
+	first, err := svc.getOpenAIUsage(ctx, shadow, true)
+	if err != nil {
+		t.Fatalf("first getOpenAIUsage() error = %v", err)
+	}
+	if first.Source != "active" || first.ErrorCode != "" {
+		t.Fatalf("first forced probe should succeed actively, got %#v", first)
+	}
+	hitsAfterFirst := upstreamHits.Load()
+	if hitsAfterFirst == 0 {
+		t.Fatal("expected first force probe to hit upstream")
+	}
+
+	// Immediate repeated force=true after a successful probe must be throttled by cooldown
+	// without hitting upstream again.
+	second, err := svc.getOpenAIUsage(ctx, shadow, true)
+	if err != nil {
+		t.Fatalf("second getOpenAIUsage() error = %v", err)
+	}
+	if second.Source != "passive" || second.ErrorCode != "" {
+		t.Fatalf("throttled follow-up should return passive snapshot cleanly, got %#v", second)
+	}
+	if got := upstreamHits.Load(); got != hitsAfterFirst {
+		t.Fatalf("expected cooldown to skip second upstream probe, got upstreamHits = %d (was %d)", got, hitsAfterFirst)
 	}
 }
 
@@ -378,7 +532,8 @@ func TestResolveKiroProxyURLFallsBackToRepositoryWhenNotPreloaded(t *testing.T) 
 	svc := &AccountUsageService{proxyRepo: repo}
 	account := &Account{ID: 1, Platform: PlatformKiro, ProxyID: &proxyID}
 
-	got := svc.resolveKiroProxyURL(context.Background(), account)
+	got, err := resolveKiroProxyURLStrict(context.Background(), account, svc.proxyRepo)
+	require.NoError(t, err)
 	if got != "http://proxy.internal:8080" {
 		t.Fatalf("expected fallback proxy URL, got %q", got)
 	}
@@ -406,10 +561,54 @@ func TestResolveKiroProxyURLPrefersPreloadedProxy(t *testing.T) {
 		Proxy:    &Proxy{ID: proxyID, Protocol: "socks5", Host: "preloaded.internal", Port: 1080},
 	}
 
-	got := svc.resolveKiroProxyURL(context.Background(), account)
-	if got != "socks5://preloaded.internal:1080" {
+	got, err := resolveKiroProxyURLStrict(context.Background(), account, svc.proxyRepo)
+	require.NoError(t, err)
+	if got != "socks5h://preloaded.internal:1080" {
 		t.Fatalf("expected preloaded proxy URL, got %q", got)
 	}
+}
+
+func TestAccountUsageKiroQuotaUsesConfiguredProxy(t *testing.T) {
+	var proxyCalls int32
+	proxyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&proxyCalls, 1)
+		require.True(t, r.URL.IsAbs(), "Kiro quota requests must reach the HTTP proxy")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"subscriptionInfo":{"subscriptionTitle":"KIRO PRO"},"usageBreakdownList":[{"resourceType":"CREDIT","currentUsage":1,"usageLimit":10}]}`))
+	}))
+	t.Cleanup(proxyServer.Close)
+
+	proxyURL, err := http.NewRequest(http.MethodGet, proxyServer.URL, nil)
+	require.NoError(t, err)
+	host, port, err := net.SplitHostPort(proxyURL.URL.Host)
+	require.NoError(t, err)
+	proxyPort, err := strconv.Atoi(port)
+	require.NoError(t, err)
+
+	proxyID := int64(88)
+	repo := &accountUsageTestProxyRepo{
+		getByIDFunc: func(_ context.Context, id int64) (*Proxy, error) {
+			require.Equal(t, proxyID, id)
+			return &Proxy{ID: proxyID, Protocol: "http", Host: host, Port: proxyPort}, nil
+		},
+	}
+	fetcher := NewKiroQuotaFetcher()
+	fetcher.qHostFor = func(*Account) string { return "http://q.internal.example" }
+	svc := &AccountUsageService{kiroQuotaFetcher: fetcher, proxyRepo: repo}
+	account := &Account{
+		ID:       1,
+		Platform: PlatformKiro,
+		ProxyID:  &proxyID,
+		Credentials: map[string]any{
+			"auth_method":  "social",
+			"access_token": "at",
+		},
+	}
+
+	usage, err := svc.getKiroUsage(context.Background(), account)
+	require.NoError(t, err)
+	require.Equal(t, "KIRO PRO", usage.KiroSubscriptionTitle)
+	require.EqualValues(t, 1, atomic.LoadInt32(&proxyCalls))
 }
 
 type stubClaudeUsageFetcher struct {

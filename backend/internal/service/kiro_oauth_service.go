@@ -12,6 +12,7 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/kiro"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/proxyurl"
 )
 
 // kiroOAuthHTTPTimeout 是授权/刷新请求的总超时。
@@ -474,5 +475,9 @@ func (s *KiroOAuthService) proxyURL(ctx context.Context, proxyID *int64) (string
 	if proxy == nil {
 		return "", infraerrors.New(http.StatusBadRequest, "KIRO_OAUTH_PROXY_NOT_FOUND", "configured proxy was not found")
 	}
-	return proxy.URL(), nil
+	normalized, _, parseErr := proxyurl.Parse(proxy.URL())
+	if parseErr != nil || normalized == "" {
+		return "", infraerrors.New(http.StatusBadRequest, "KIRO_OAUTH_PROXY_INVALID", "configured proxy URL is invalid")
+	}
+	return normalized, nil
 }

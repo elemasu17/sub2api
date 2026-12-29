@@ -73,12 +73,17 @@ func (s *KiroGatewayService) listAvailableModels(ctx context.Context, account *A
 	if err != nil {
 		return nil, fmt.Errorf("kiro: build list models http request: %w", err)
 	}
-	req.Header = kiro.BuildHeaders(kiro.HeaderOptions{
-		Endpoint:    kiro.Endpoint{Origin: "AI_EDITOR", AmzTarget: kiro.ListModelsAmzTarget},
+	req.Header = kiro.BuildRustCompatAPIHeaders(kiro.HeaderOptions{
+		Endpoint:    kiro.Endpoint{URL: req.URL.String(), Origin: "AI_EDITOR"},
 		BearerToken: accessToken,
 		MachineID:   machineID,
-		Profile:     s.profile(),
+		Profile:     kiro.RustCompatProfile(),
 	})
+	req.Header.Set("x-amz-target", kiro.ListModelsAmzTarget)
+	if host := req.Header.Get("Host"); host != "" {
+		req.Host = host
+	}
+	req.Close = true
 
 	hc, err := s.httpClientFor(ctx, account)
 	if err != nil {

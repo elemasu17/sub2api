@@ -7,8 +7,7 @@ import (
 )
 
 // ListModelsAmzTarget 是 ListAvailableModels 操作的 x-amz-target 头值，
-// 供 BuildHeaders(HeaderOptions{Endpoint: Endpoint{AmzTarget: ListModelsAmzTarget}})
-// 使用。
+// 供 Rust IDE 兼容请求头构造器附加使用。
 const ListModelsAmzTarget = "AmazonCodeWhispererService.ListAvailableModels"
 
 // ListModelsHostFor 返回 ListAvailableModels 该打去哪个 host。
@@ -30,7 +29,7 @@ func ListModelsHostFor(region string) string {
 //
 // 寻址方式是 AWS JSON 1.0 风格——POST 根路径 + x-amz-target 头，不是像
 // ListAvailableProfiles 那样在路径后缀带操作名；这一点和
-// generateAssistantResponse 的 CodeWhisperer/Q 端点（EndpointsFor）是同一种
+// generateAssistantResponse 的 Kiro IDE 端点是同一种
 // 寻址方式，与 management host 本身无关，是 AWS 在同一账号体系下两种不同
 // 的 REST 约定并存。
 func BuildListModelsURL(region string) string {

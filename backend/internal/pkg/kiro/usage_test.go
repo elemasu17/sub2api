@@ -174,8 +174,8 @@ func TestBuildUsageLimitsURL(t *testing.T) {
 	require.Contains(t, got, "/getUsageLimits?")
 	require.Contains(t, got, "origin=AI_EDITOR")
 	require.Contains(t, got, "resourceType=AGENTIC_REQUEST")
-	require.Contains(t, got, "isEmailRequired=true")
-	require.Contains(t, got, "profileArn=arn%3Aaws%3Ax%3A%3A%3Aprofile%2FA+B",
+	require.NotContains(t, got, "isEmailRequired=")
+	require.Contains(t, got, "profileArn=arn%3Aaws%3Ax%3A%3A%3Aprofile%2FA%20B",
 		"profileArn 必须 URL 编码")
 
 	// 无 profileArn（API Key 账号）时不带该参数。
