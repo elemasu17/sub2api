@@ -88,12 +88,16 @@ func (s *KiroOAuthService) kiroListFirstProfile(ctx context.Context, hc *http.Cl
 		if err != nil {
 			return "", fmt.Errorf("kiro: build list profiles http request: %w", err)
 		}
-		req.Header = kiro.BuildHeaders(kiro.HeaderOptions{
-			Endpoint:    kiro.Endpoint{Origin: "AI_EDITOR"},
+		req.Header = kiro.BuildRustCompatAPIHeaders(kiro.HeaderOptions{
+			Endpoint:    kiro.Endpoint{URL: url, Origin: "AI_EDITOR"},
 			BearerToken: accessToken,
 			MachineID:   machineID,
-			Profile:     kiro.DefaultClientProfile(),
+			Profile:     kiro.RustCompatProfile(),
 		})
+		if host := req.Header.Get("Host"); host != "" {
+			req.Host = host
+		}
+		req.Close = true
 
 		resp, err := hc.Do(req)
 		if err != nil {

@@ -1438,32 +1438,15 @@ func (s *AccountUsageService) getKiroUsage(ctx context.Context, account *Account
 		return &UsageInfo{UpdatedAt: &now}, nil
 	}
 
-	proxyURL := s.resolveKiroProxyURL(ctx, account)
+	proxyURL, err := resolveKiroProxyURLStrict(ctx, account, s.proxyRepo)
+	if err != nil {
+		return nil, err
+	}
 	result, err := s.kiroQuotaFetcher.FetchQuota(ctx, account, proxyURL)
 	if err != nil {
 		return nil, err
 	}
 	return result.UsageInfo, nil
-}
-
-// resolveKiroProxyURL 返回账号的代理地址：优先用已预加载的 account.Proxy，
-// 未预加载时按 ProxyID 现查仓储兜底——与 KiroGatewayService.resolveProxyURL
-// （kiro_gateway_upstream.go）取法一致，对齐 GrokQuotaService 的既有模式。
-// 之前两处都只有快路径，account.Proxy 没预加载时会悄悄查询走直连。
-func (s *AccountUsageService) resolveKiroProxyURL(ctx context.Context, account *Account) string {
-	if account == nil || account.ProxyID == nil {
-		return ""
-	}
-	switch {
-	case account.Proxy != nil:
-		return account.Proxy.URL()
-	case s != nil && s.proxyRepo != nil:
-		if proxy, err := s.proxyRepo.GetByID(ctx, *account.ProxyID); err == nil && proxy != nil {
-			account.Proxy = proxy
-			return proxy.URL()
-		}
-	}
-	return ""
 }
 
 func grokLocalUsageForQuota(

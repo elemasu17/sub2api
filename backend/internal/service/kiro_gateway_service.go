@@ -28,8 +28,8 @@ const kiroErrorBodyLimit = 64 * 1024
 // kiroErrorBodyLimit（64KB）对单条日志行来说仍然太长。
 const kiroBadRequestLogBodyLimit = 2 * 1024
 
-// kiroRateLimitedExhaustedCooldown 是三个端点都被限流（SignalRateLimited
-// 且 hasMoreEndpoints=false）触发账号转移之后的调度冷却时长。
+// kiroRateLimitedExhaustedCooldown 是 Rust IDE 端点被限流（SignalRateLimited
+// 且没有可用的端点重试）触发账号转移之后的调度冷却时长。
 //
 // 比额度耗尽更可能是短期突发限流而非账号级问题，参照 grok 429 类错误的
 // grokRateLimitFallbackCooldown（2 分钟）取值量级，但 Kiro 没有 429 响应头
@@ -66,8 +66,8 @@ const (
 // ForwardUpstream 把一次 Anthropic 请求转发到 Kiro 并把响应流式写回客户端。
 //
 // 失败决策全部委托给 decideKiroAction —— 本函数只负责执行决策。
-// 只在同一账号的多个端点间重试；换账号由调用方（Task 18 接线的外层账号
-// 选择循环）负责，本函数通过返回 *UpstreamFailoverError 发出信号。
+// Kiro 上游固定使用 kiro.rs 的 IDE 端点。换账号由调用方（Task 18 接线的
+// 外层账号选择循环）负责，本函数通过返回 *UpstreamFailoverError 发出信号。
 //
 // 真实流量必须过本地模型白名单（见 forwardUpstream 的 bypassModelWhitelist
 // 参数文档）：不能让一个真实用户的请求因为白名单猜错而白白转发一次
@@ -208,7 +208,7 @@ func (s *KiroGatewayService) forwardUpstream(ctx context.Context, c *gin.Context
 		}
 	}
 
-	endpoints := kiro.EndpointsFor(account.IsKiroAPIKeyAccount(), kiroDataPlaneRegion(account))
+	endpoints := kiro.RustEndpointsFor(account.IsKiroAPIKeyAccount(), kiroDataPlaneRegion(account))
 	if len(endpoints) == 0 {
 		return nil, fmt.Errorf("kiro: no endpoints available for account")
 	}
@@ -234,10 +234,8 @@ func (s *KiroGatewayService) forwardUpstream(ctx context.Context, c *gin.Context
 		ProfileArn:     s.profileArnFor(account),
 		ToolNames:      toolNames,
 		// Origin 不能留空退化成 BuildRequest 的默认值（AI_EDITOR）——
-		// API Key 账号的唯一可用端点要求 origin=KIRO_CLI，用默认值会让每个
-		// API Key 账号的请求都带错误的 origin。EndpointsFor 返回的端点组内
-		// 所有端点共享同一个 Origin（按账号类型区分，不按具体端点区分），
-		// 所以在进入下面的重试循环之前，用 endpoints[0].Origin 就足够。
+		// kiro.rs 的 IDE endpoint 对 OAuth 和 API Key 都使用 AI_EDITOR。
+		// API Key 的差异只体现在 tokentype=API_KEY 请求头。
 		Origin:                endpoints[0].Origin,
 		FakeThinking:          fakeThinking,
 		FakeThinkingMaxTokens: fakeThinkingMaxTokens,
@@ -344,8 +342,7 @@ func (s *KiroGatewayService) forwardUpstream(ctx context.Context, c *gin.Context
 		}
 	}
 
-	// hadMachineID 用于只在"这次请求真的新生成了指纹"时落库一次，
-	// 避免同一次转发在端点间重试时反复写 DB。
+	// hadMachineID 用于只在"这次请求真的新生成了指纹"时落库一次。
 	hadMachineID := strings.TrimSpace(account.KiroMachineID()) != ""
 
 	var (
@@ -372,7 +369,7 @@ func (s *KiroGatewayService) forwardUpstream(ctx context.Context, c *gin.Context
 
 	for i := 0; i < len(endpoints); i++ {
 		// 客户端已断开且上一次尝试失败：没有可计费的结果，也没有人等响应，
-		// 不再换端点 / 刷新后重发（重发只会白白消耗上游额度）。
+		// 不再刷新后重发（重发只会白白消耗上游额度）。
 		if lastErr != nil && clientGone() {
 			return nil, fmt.Errorf("kiro: client disconnected, not retrying: %w", lastErr)
 		}
@@ -434,6 +431,9 @@ func (s *KiroGatewayService) forwardUpstream(ctx context.Context, c *gin.Context
 			// 命中、状态码本身对不上号的情况）排障时两眼一抹黑——真实账号
 			// 联调就踩过这个坑。所有非 2xx 响应都记一条，不只是 400。
 			s.logUpstreamError(account, upstreamModel, sig, status, len(inbound.Tools), errBody)
+			if clientGone() {
+				return nil, fmt.Errorf("kiro: client disconnected, not retrying: %w", lastErr)
+			}
 
 			switch action {
 			case kiroActionRefreshAndRetry:
@@ -663,7 +663,7 @@ func (s *KiroGatewayService) feedTranslatorChunk(
 	var upstreamErr *kiro.UpstreamError
 	if errors.As(tErr, &upstreamErr) {
 		sig := kiro.ClassifyUpstreamError(upstreamErr)
-		// hasMoreEndpoints 在这里没有意义——已经在某个端点上建立连接成功、
+		// hasMoreEndpoints 在这里没有意义——已经在 Rust IDE 端点上建立连接成功、
 		// 进入流式阶段了，按"没有更多端点可换"处理，对应一次流内终态失败
 		// 该有的处理方式。
 		action := decideKiroAction(sig, false, false, false)
@@ -1027,7 +1027,7 @@ func (s *KiroGatewayService) finishWithAction(ctx context.Context, account *Acco
 				s.updateKiroModelRateLimitInCache(ctx, account, kiroCreditsExhaustedKey, until)
 			}
 		case kiro.SignalRateLimited:
-			// 只有端点耗尽（hasMoreEndpoints=false）才会走到这里；还有
+			// 没有可用端点重试（hasMoreEndpoints=false）才会走到这里；有
 			// 端点可换时 decideKiroAction 返回的是 NextEndpoint，不经过
 			// finishWithAction。
 			until := time.Now().Add(kiroRateLimitedExhaustedCooldown)
@@ -1091,7 +1091,17 @@ func (s *KiroGatewayService) creditsExhaustedCooldownUntil(ctx context.Context, 
 		defer cancel()
 
 		fetcher := s.creditsQuotaFetcher()
-		proxyURL := s.resolveProxyURL(shortCtx, account)
+		proxyURL, proxyErr := resolveKiroProxyURLStrict(shortCtx, account, s.proxyRepo)
+		if proxyErr != nil {
+			// A configured proxy may never degrade into a direct request. The
+			// caller already knows credits are exhausted, so keep the conservative
+			// cooldown while refusing this auxiliary lookup.
+			slog.Warn("kiro_credits_usage_proxy_resolution_failed",
+				"account_id", account.ID,
+				"error", sanitizeUpstreamErrorMessage(proxyErr.Error()),
+			)
+			return fallback, nil
+		}
 		limits, _, fetchErr := fetcher.fetchUsageLimits(shortCtx, account, proxyURL)
 		if fetchErr != nil || limits == nil {
 			// 现场查询失败/超时——退回保守冷却，不让 singleflight.Group.Do
@@ -1153,8 +1163,7 @@ func (s *KiroGatewayService) updateKiroModelRateLimitInCache(ctx context.Context
 }
 
 // profileArnFor 返回请求要携带的 profileArn。
-// API Key 账号没有 profileArn 语义——EndpointsFor 给它们选的唯一端点
-// （Kiro CLI runtime）也不需要，必须留空，否则上游会拒绝请求。
+// API Key 账号没有 profileArn 语义，必须留空，否则上游会拒绝请求。
 func (s *KiroGatewayService) profileArnFor(account *Account) string {
 	if account == nil || account.IsKiroAPIKeyAccount() {
 		return ""
@@ -1188,10 +1197,9 @@ func logKiroContextUsageSignal(account *Account, upstreamModel string, translato
 // getUsageLimits 等）应该使用的区域。
 //
 // 优先从 profileArn 里解析区域，而不是直接用账号建号时存的 SSO 授权区域
-// （account.KiroRegion()）——见 kiro.RegionFromProfileArn 的文档：两者可能
-// 不是同一个区域，用授权区域会打到错误的数据面主机。profileArn 为空或格式
-// 不合法（API Key 账号、还没发现过 profile 的账号）时退回
-// account.KiroRegion()，与引入这个函数之前的行为一致。
+// ——见 kiro.RegionFromProfileArn 的文档：两者可能不是同一个区域，用授权
+// 区域会打到错误的数据面主机。profileArn 为空或格式不合法时使用 kiro.rs
+// 的 api_region > region 回退顺序。
 func kiroDataPlaneRegion(account *Account) string {
 	if account == nil {
 		return ""
@@ -1199,7 +1207,7 @@ func kiroDataPlaneRegion(account *Account) string {
 	if region, ok := kiro.RegionFromProfileArn(account.KiroProfileArn()); ok {
 		return region
 	}
-	return account.KiroRegion()
+	return account.KiroAPIRegion()
 }
 
 // newMessageID 生成一个 Anthropic 风格的消息 ID，便于把请求日志与响应关联。

@@ -143,7 +143,7 @@ func TestKiroNonStreamDisconnect_TimeoutCancelsUpstreamWithoutRetry(t *testing.T
 	require.EqualValues(t, 1, u.calls.Load())
 }
 
-// 断开后上游返回 429：正常情况会换下一个端点，没有客户端时不再重发。
+// 断开后上游返回 429：没有客户端时不再重发，也不进入账号冷却流程。
 func TestKiroNonStreamDisconnect_UpstreamErrorDoesNotTryNextEndpoint(t *testing.T) {
 	u := newKiroBlockingUpstream(t, http.StatusTooManyRequests, nil, []byte(`{"message":"Too many requests"}`))
 	clientCtx, cancel := context.WithCancel(context.Background())

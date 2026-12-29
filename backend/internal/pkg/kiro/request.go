@@ -12,7 +12,7 @@ import (
 // ErrNoMessages 表示规整后没有任何可发送的消息。
 var ErrNoMessages = errors.New("kiro: no usable messages after normalization")
 
-// defaultOrigin 是 Kiro IDE 路径的 origin；API Key 路径由调用方传 KIRO_CLI。
+// defaultOrigin 是 kiro.rs Kiro IDE 路径使用的 origin。
 const defaultOrigin = "AI_EDITOR"
 
 // continuePlaceholder 用于顶替空内容或 assistant 结尾的场景。
@@ -121,7 +121,7 @@ type Options struct {
 	ConversationID string
 	// ProfileArn 对 API Key 账号应留空。
 	ProfileArn string
-	// Origin 为空时默认 AI_EDITOR；API Key 路径传 KIRO_CLI。
+	// Origin 为空时默认 AI_EDITOR。API Key 账号也复用 Kiro IDE 路径。
 	Origin string
 	// FakeThinking 开启后向 prompt 注入思考指令，并由 StreamTranslator 剥离。
 	FakeThinking bool

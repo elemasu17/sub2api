@@ -2,11 +2,15 @@ package service
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 type accountUsageCodexProbeRepo struct {
@@ -528,7 +532,8 @@ func TestResolveKiroProxyURLFallsBackToRepositoryWhenNotPreloaded(t *testing.T) 
 	svc := &AccountUsageService{proxyRepo: repo}
 	account := &Account{ID: 1, Platform: PlatformKiro, ProxyID: &proxyID}
 
-	got := svc.resolveKiroProxyURL(context.Background(), account)
+	got, err := resolveKiroProxyURLStrict(context.Background(), account, svc.proxyRepo)
+	require.NoError(t, err)
 	if got != "http://proxy.internal:8080" {
 		t.Fatalf("expected fallback proxy URL, got %q", got)
 	}
@@ -556,10 +561,54 @@ func TestResolveKiroProxyURLPrefersPreloadedProxy(t *testing.T) {
 		Proxy:    &Proxy{ID: proxyID, Protocol: "socks5", Host: "preloaded.internal", Port: 1080},
 	}
 
-	got := svc.resolveKiroProxyURL(context.Background(), account)
-	if got != "socks5://preloaded.internal:1080" {
+	got, err := resolveKiroProxyURLStrict(context.Background(), account, svc.proxyRepo)
+	require.NoError(t, err)
+	if got != "socks5h://preloaded.internal:1080" {
 		t.Fatalf("expected preloaded proxy URL, got %q", got)
 	}
+}
+
+func TestAccountUsageKiroQuotaUsesConfiguredProxy(t *testing.T) {
+	var proxyCalls int32
+	proxyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&proxyCalls, 1)
+		require.True(t, r.URL.IsAbs(), "Kiro quota requests must reach the HTTP proxy")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"subscriptionInfo":{"subscriptionTitle":"KIRO PRO"},"usageBreakdownList":[{"resourceType":"CREDIT","currentUsage":1,"usageLimit":10}]}`))
+	}))
+	t.Cleanup(proxyServer.Close)
+
+	proxyURL, err := http.NewRequest(http.MethodGet, proxyServer.URL, nil)
+	require.NoError(t, err)
+	host, port, err := net.SplitHostPort(proxyURL.URL.Host)
+	require.NoError(t, err)
+	proxyPort, err := strconv.Atoi(port)
+	require.NoError(t, err)
+
+	proxyID := int64(88)
+	repo := &accountUsageTestProxyRepo{
+		getByIDFunc: func(_ context.Context, id int64) (*Proxy, error) {
+			require.Equal(t, proxyID, id)
+			return &Proxy{ID: proxyID, Protocol: "http", Host: host, Port: proxyPort}, nil
+		},
+	}
+	fetcher := NewKiroQuotaFetcher()
+	fetcher.qHostFor = func(*Account) string { return "http://q.internal.example" }
+	svc := &AccountUsageService{kiroQuotaFetcher: fetcher, proxyRepo: repo}
+	account := &Account{
+		ID:       1,
+		Platform: PlatformKiro,
+		ProxyID:  &proxyID,
+		Credentials: map[string]any{
+			"auth_method":  "social",
+			"access_token": "at",
+		},
+	}
+
+	usage, err := svc.getKiroUsage(context.Background(), account)
+	require.NoError(t, err)
+	require.Equal(t, "KIRO PRO", usage.KiroSubscriptionTitle)
+	require.EqualValues(t, 1, atomic.LoadInt32(&proxyCalls))
 }
 
 type stubClaudeUsageFetcher struct {

@@ -22,7 +22,7 @@ func (a *Account) KiroAuthMethod() kiro.AuthMethod {
 }
 
 // IsKiroAPIKeyAccount 判断是否为 API Key 账号。
-// 这类账号走 Kiro CLI runtime 端点、带 tokentype 头、且不使用 profileArn。
+// 这类账号复用 kiro.rs 的 Kiro IDE 数据面端点，带 tokentype 头，且不使用 profileArn。
 func (a *Account) IsKiroAPIKeyAccount() bool {
 	return a.KiroAuthMethod() == kiro.AuthAPIKey
 }
@@ -36,6 +36,20 @@ func (a *Account) KiroRegion() string {
 		return region
 	}
 	return kiroDefaultRegion
+}
+
+// KiroAPIRegion 返回 Kiro 数据面区域。
+// kiro.rs 支持把 API 区域与授权区域分开配置，兼容两种常见的凭证键名。
+func (a *Account) KiroAPIRegion() string {
+	if a == nil {
+		return kiroDefaultRegion
+	}
+	for _, key := range []string{"api_region", "apiRegion"} {
+		if region := strings.TrimSpace(a.GetCredential(key)); region != "" {
+			return region
+		}
+	}
+	return a.KiroRegion()
 }
 
 // KiroProfileArn 返回 profileArn。刷新 token 时必须回写此字段，

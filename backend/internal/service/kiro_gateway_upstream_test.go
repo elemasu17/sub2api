@@ -5,8 +5,11 @@ package service
 import (
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strconv"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/kiro"
@@ -62,7 +65,7 @@ func TestKiroCallEndpointAPIKeyAccountSendsTokenType(t *testing.T) {
 		"auth_method": "api_key",
 		"api_key":     "kiro_ak_9",
 	}}
-	ep := kiro.Endpoint{URL: srv.URL, Origin: "KIRO_CLI", Name: "cli"}
+	ep := kiro.Endpoint{URL: srv.URL, Origin: "AI_EDITOR", Name: "api-key-test"}
 
 	resp, err := svc.callEndpoint(context.Background(), account, ep, []byte(`{}`))
 	require.NoError(t, err)
@@ -70,6 +73,91 @@ func TestKiroCallEndpointAPIKeyAccountSendsTokenType(t *testing.T) {
 
 	require.Equal(t, "API_KEY", gotTokenType)
 	require.Equal(t, "Bearer kiro_ak_9", gotAuth)
+}
+
+func TestKiroCallEndpointUsesConfiguredProxy(t *testing.T) {
+	var directCalls, proxyCalls int
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		directCalls++
+		w.WriteHeader(http.StatusTeapot)
+	}))
+	defer upstream.Close()
+
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyCalls++
+		if !r.URL.IsAbs() {
+			t.Errorf("HTTP proxy must receive an absolute request URL, got %q", r.URL.String())
+		}
+		if r.URL.Scheme+"://"+r.URL.Host != upstream.URL {
+			t.Errorf("proxy target = %q, want %q", r.URL.String(), upstream.URL)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer proxy.Close()
+
+	parsed, err := url.Parse(proxy.URL)
+	require.NoError(t, err)
+	host, port, err := net.SplitHostPort(parsed.Host)
+	require.NoError(t, err)
+	proxyPort, err := strconv.Atoi(port)
+	require.NoError(t, err)
+
+	proxyID := int64(101)
+	svc := &KiroGatewayService{}
+	account := &Account{
+		ID:       1,
+		Platform: PlatformKiro,
+		ProxyID:  &proxyID,
+		Proxy:    &Proxy{ID: proxyID, Protocol: "http", Host: host, Port: proxyPort},
+		Credentials: map[string]any{
+			"auth_method":  "social",
+			"access_token": "at_1",
+		},
+	}
+
+	resp, err := svc.callEndpoint(context.Background(), account, kiro.Endpoint{URL: upstream.URL, Origin: "AI_EDITOR", Name: "proxy-test"}, []byte(`{}`))
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	require.Equal(t, 1, proxyCalls)
+	require.Equal(t, 0, directCalls)
+}
+
+func TestKiroCallEndpointNeverFallsBackToDirectWhenProxyFails(t *testing.T) {
+	var directCalls int
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		directCalls++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	proxyAddr := listener.Addr().String()
+	require.NoError(t, listener.Close())
+	proxyHost, proxyPortString, err := net.SplitHostPort(proxyAddr)
+	require.NoError(t, err)
+	proxyPort, err := strconv.Atoi(proxyPortString)
+	require.NoError(t, err)
+
+	proxyID := int64(102)
+	svc := &KiroGatewayService{}
+	account := &Account{
+		ID:       1,
+		Platform: PlatformKiro,
+		ProxyID:  &proxyID,
+		Proxy:    &Proxy{ID: proxyID, Protocol: "http", Host: proxyHost, Port: proxyPort},
+		Credentials: map[string]any{
+			"auth_method":  "social",
+			"access_token": "at_1",
+		},
+	}
+
+	_, err = svc.callEndpoint(context.Background(), account, kiro.Endpoint{
+		URL: upstream.URL, Origin: "AI_EDITOR", Name: "proxy-fail-closed-test",
+	}, []byte(`{}`))
+	require.Error(t, err)
+	require.Equal(t, 0, directCalls, "代理失败时绝不能回退到直连上游")
 }
 
 // TestKiroCallEndpointGeneratesAndPersistsMachineID 覆盖首次调用时的指纹固化。

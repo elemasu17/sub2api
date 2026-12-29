@@ -33,6 +33,20 @@ func TestKiroRegionDefaults(t *testing.T) {
 	require.Equal(t, "us-east-1", kiroAccount(map[string]any{"region": "   "}).KiroRegion())
 }
 
+func TestKiroAPIRegionPrefersDedicatedAPIRegion(t *testing.T) {
+	require.Equal(t, "us-west-2", kiroAccount(map[string]any{
+		"region":     "eu-central-1",
+		"api_region": "us-west-2",
+	}).KiroAPIRegion())
+	require.Equal(t, "ap-southeast-1", kiroAccount(map[string]any{
+		"region":    "eu-central-1",
+		"apiRegion": "ap-southeast-1",
+	}).KiroAPIRegion())
+	require.Equal(t, "eu-central-1", kiroAccount(map[string]any{
+		"region": "eu-central-1",
+	}).KiroAPIRegion())
+}
+
 // TestKiroBearerTokenPicksAPIKeyForAPIKeyAccounts 覆盖两类账号的取值差异。
 func TestKiroBearerTokenPicksAPIKeyForAPIKeyAccounts(t *testing.T) {
 	apiKeyAcc := kiroAccount(map[string]any{
