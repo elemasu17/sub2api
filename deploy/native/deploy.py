@@ -501,6 +501,26 @@ CLAUDE_GROUP_TARGET = '5e43af53ee14ebddcda4bedee912258619a942b73d4d3326771df9a97
 CLAUDE_GROUP_BEFORE = KIRO_METERS_AFTER
 CLAUDE_GROUP_AFTER = '089ae119c556e165bcda2a54e945cadf8c927bb50d85bf61cc7c28c07353c03a'
 
+# Reviewed change: only 254_allow_8k_image_usage.sql, which replaces the
+# existing image billing CHECK with the 8K value while preserving the prior
+# exemptions. It is NOT VALID, so existing rows are not rechecked and the
+# 0.2.32 release can read the migrated database. The migration runner hashes
+# trimmed SQL content. BEFORE and AFTER were read back from both production
+# nodes using their database collation on 2026-12-28.
+IMAGE_USAGE_254_PREVIOUS = CLAUDE_GROUP_TARGET
+IMAGE_USAGE_254_TARGET = '5ac9d118b0d8e905f1a8be82f1ae6439a6e8cbcf06d0de65b99bdef6b5e15263'
+IMAGE_USAGE_254_BEFORE = CLAUDE_GROUP_AFTER
+IMAGE_USAGE_254_AFTER = '37b3343fd8b0654014483efd1b1a6cca16388701e7b294955015863994943cb1'
+
+# Reviewed additive change: only 255_recreate_ops_alert_silences.sql, which
+# recreates the standalone ops alert silences table and lookup index when the
+# historical 037 migration's Down section left them absent. Existing tables
+# and columns are untouched, and IF NOT EXISTS makes the repair idempotent.
+ALERT_SILENCES_PREVIOUS = '5ac9d118b0d8e905f1a8be82f1ae6439a6e8cbcf06d0de65b99bdef6b5e15263'
+ALERT_SILENCES_TARGET = '94fbcbee8bb1874a7ca72e8947e865a358be723484fb4353b0f5d88448e63f87'
+ALERT_SILENCES_BEFORE = '37b3343fd8b0654014483efd1b1a6cca16388701e7b294955015863994943cb1'
+ALERT_SILENCES_AFTER = '754fd31ed490948123a3129a669f86b832523e2f7be1bced0c610f01634bf017'
+
 # Each entry permits exactly one directional transition and requires its own
 # root-only approval file under /opt/sub2api/ops.
 ADDITIVE_TRANSITIONS = (
@@ -510,6 +530,11 @@ ADDITIVE_TRANSITIONS = (
      'before': KIRO_METERS_BEFORE, 'after': KIRO_METERS_AFTER, 'approval': 'kiro-meters-approval.json'},
     {'name': 'codex_claude_group', 'previous': CLAUDE_GROUP_PREVIOUS, 'target': CLAUDE_GROUP_TARGET,
      'before': CLAUDE_GROUP_BEFORE, 'after': CLAUDE_GROUP_AFTER, 'approval': 'claude-group-approval.json'},
+    {'name': 'image_usage_254', 'previous': IMAGE_USAGE_254_PREVIOUS, 'target': IMAGE_USAGE_254_TARGET,
+     'before': IMAGE_USAGE_254_BEFORE, 'after': IMAGE_USAGE_254_AFTER,
+     'approval': 'image-usage-254-approval.json'},
+    {'name': 'ops_alert_silences', 'previous': ALERT_SILENCES_PREVIOUS, 'target': ALERT_SILENCES_TARGET,
+     'before': ALERT_SILENCES_BEFORE, 'after': ALERT_SILENCES_AFTER, 'approval': 'ops-alert-silences-approval.json'},
 )
 
 
