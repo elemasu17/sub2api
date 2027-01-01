@@ -4,6 +4,7 @@
  */
 
 import { createRouter, createWebHistory, parseQuery, type RouteRecordRaw } from 'vue-router'
+import { receivePromotion } from '@/utils/promotion'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
 import { useAdminSettingsStore } from '@/stores/adminSettings'
@@ -763,6 +764,8 @@ if ([connectPath, verifyPath].includes(window.location.pathname) && (window.loca
   captureDeviceFragment(window.location.pathname, window.location.hash, intent, groups, group, local)
   window.history.replaceState(window.history.state, '', window.location.pathname)
 }
+// Keep anonymous handoffs out of history. Only confirm after routing and app mount.
+export const confirmPromotion = receivePromotion()
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes,
