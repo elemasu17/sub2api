@@ -523,6 +523,13 @@ ALERT_SILENCES_AFTER = '754fd31ed490948123a3129a669f86b832523e2f7be1bced0c610f01
 
 # Each entry permits exactly one directional transition and requires its own
 # root-only approval file under /opt/sub2api/ops.
+# 261 adds an independent outbox and a partial index. The old binary does
+# not use them. Require a matching rehearsal approval on each origin.
+PROMOTION_PREVIOUS = ALERT_SILENCES_TARGET
+PROMOTION_TARGET = '754cfbc72f76335ab42826a103c49b139c56cbd4e0476e2f6ad135b283560692'
+PROMOTION_BEFORE = ALERT_SILENCES_AFTER
+PROMOTION_AFTER = 'ce948548bb2f4c18dc07f7128c11242a04fd8569fa6c09e404e257bdc3e5851b'
+
 ADDITIVE_TRANSITIONS = (
     {'name': 'image_price_8k', 'previous': IMAGE_8K_PREVIOUS, 'target': IMAGE_8K_TARGET,
      'before': IMAGE_8K_BEFORE, 'after': IMAGE_8K_AFTER, 'approval': 'image-8k-approval.json'},
@@ -535,6 +542,8 @@ ADDITIVE_TRANSITIONS = (
      'approval': 'image-usage-254-approval.json'},
     {'name': 'ops_alert_silences', 'previous': ALERT_SILENCES_PREVIOUS, 'target': ALERT_SILENCES_TARGET,
      'before': ALERT_SILENCES_BEFORE, 'after': ALERT_SILENCES_AFTER, 'approval': 'ops-alert-silences-approval.json'},
+    {'name': 'promotion_registrations', 'previous': PROMOTION_PREVIOUS, 'target': PROMOTION_TARGET,
+     'before': PROMOTION_BEFORE, 'after': PROMOTION_AFTER, 'approval': 'promotion-registrations-approval.json'},
 )
 
 

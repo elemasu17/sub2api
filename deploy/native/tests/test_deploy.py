@@ -395,6 +395,23 @@ class DeploymentTests(unittest.TestCase):
         self.assertTrue(deploy._additive_rollback(deploy.CLAUDE_GROUP_PREVIOUS, deploy.CLAUDE_GROUP_TARGET,
                                                   deploy.CLAUDE_GROUP_BEFORE, deploy.CLAUDE_GROUP_AFTER))
 
+    def test_promotion_only_accepts_the_rehearsed_additive_transition(self):
+        previous = {'migration_fingerprint': deploy.PROMOTION_PREVIOUS}
+        target = {'migration_fingerprint': deploy.PROMOTION_TARGET}
+        before, after = deploy.PROMOTION_BEFORE, deploy.PROMOTION_AFTER
+        self.assertNotEqual(before, after)
+        for state in (before, after):
+            self.assertEqual(deploy._validate_recovery_preconditions(self.old, previous, target, True, state), after)
+            entry = deploy._additive_transition(deploy.PROMOTION_PREVIOUS, deploy.PROMOTION_TARGET, state)
+            self.assertEqual(entry['approval'], 'promotion-registrations-approval.json')
+            with self.assertRaisesRegex(RuntimeError, 'promotion_registrations rehearsal approval'):
+                deploy._require_rehearsal_approval(self.root, entry, 'a' * 64, state, 'commit')
+            self.assertTrue(deploy._additive_rollback(deploy.PROMOTION_PREVIOUS, deploy.PROMOTION_TARGET, state, after))
+            self.assertFalse(deploy._additive_rollback(deploy.PROMOTION_PREVIOUS, deploy.PROMOTION_TARGET, state, 'unknown'))
+        for source, dest, sig in ((target, previous, after), (previous, target, 'unknown')):
+            with self.assertRaisesRegex(RuntimeError, 'migration fingerprint changed'):
+                deploy._validate_recovery_preconditions(self.old, source, dest, True, sig)
+
     def _kiro_stage(self):
         stage = self.releases / '.staged-input'
         self._write_release(stage, '1.0.2')
