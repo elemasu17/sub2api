@@ -5,6 +5,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/promotion"
 	servermiddleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
@@ -30,6 +31,10 @@ func RegisterAuthRoutes(
 	auth.Use(servermiddleware.BackendModeAuthGuard(settingService))
 	// 认证事件（登录/注册/2FA/token 刷新失败）入审计
 	auth.Use(gin.HandlerFunc(auditLog))
+	if t := promotion.Configured(); t != nil {
+		v1.POST("/promotion/claim", rateLimiter.LimitWithOptions("promotion-claim", 30, time.Minute, middleware.RateLimitOptions{FailureMode: middleware.RateLimitFailClose}), t.Claim)
+		auth.Use(t.Attach)
+	}
 	if h.CodexDevice != nil {
 		limit := func(name string, n int) gin.HandlerFunc {
 			return rateLimiter.LimitWithOptions(name, n, time.Minute, middleware.RateLimitOptions{FailureMode: middleware.RateLimitFailClose})

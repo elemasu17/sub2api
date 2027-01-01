@@ -14,6 +14,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
+	"github.com/Wei-Shaw/sub2api/internal/promotion"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/securityaudit"
 	"github.com/Wei-Shaw/sub2api/internal/server"
@@ -427,6 +428,23 @@ func provideAppLifecycle(
 		}},
 	}
 
+	if tracker := promotion.Configured(); tracker != nil {
+		if db, err := repository.ProvideSQLDB(entClient); err == nil {
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				tracker.Run(ctx, db)
+			}()
+			backgroundSteps = append(backgroundSteps, cleanupStep{"PromotionOutbox", func() error {
+				cancel()
+				<-done
+				return nil
+			}})
+		} else {
+			log.Print("promotion outbox database unavailable")
+		}
+	}
 	var bgStopOnce sync.Once
 	stopBackground := func() {
 		bgStopOnce.Do(func() {
